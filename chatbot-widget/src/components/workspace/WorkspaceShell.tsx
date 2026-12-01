@@ -5,7 +5,7 @@
  */
 import React, { useState, useEffect } from "react";
 import {
-  FakhriLogoIcon,
+  BrandLogoIcon,
   SparklesIcon,
   ComposeIcon,
   PanelLeftIcon,
@@ -23,6 +23,8 @@ import {
   TemporaryChatIcon,
   ChevronDownIcon,
   ChevronsUpDownIcon,
+  SunIcon,
+  MoonIcon,
 } from "../ui/Icons";
 import { ToastProvider, useToast } from "../ui/Toast";
 import { Badge } from "../ui/Badge";
@@ -36,6 +38,7 @@ import { DeleteConfirmModal } from "./DeleteConfirmModal";
 import { UserProfileModal } from "./UserProfileModal";
 import { AdminSettingsModal } from "./AdminSettingsModal";
 import { EntityExplorerModal } from "./EntityExplorerModal";
+import type { WorkspaceInfo } from "../../services/workspaceService";
 import {
   StoredConversation,
   loadStoredSessions,
@@ -45,6 +48,17 @@ import {
 } from "../../services/sessionStore";
 import { UIMessage } from "../../types/chat";
 import { canOpenAdminWorkspaceSettings, resolveDevAuthEnabled } from "../../services/securityGate";
+import {
+  type ThemePreference,
+  type ResolvedTheme,
+  applyDocumentTheme,
+  detectSystemTheme,
+  getNextToggledTheme,
+  loadThemePreference,
+  resolveEffectiveTheme,
+  saveThemePreference,
+  subscribeToSystemTheme,
+} from "../../services/themeManager";
 
 export type RoleType = "super-admin" | "founder" | "hr" | "operations" | "it" | "finance" | "employee";
 
@@ -84,6 +98,10 @@ export interface WorkspaceShellProps {
   lastSyncTime?: string | null;
   lastSyncChunks?: number | null;
   onSyncMongo: () => Promise<void>;
+  workspaceInfo?: WorkspaceInfo | null;
+  isSwitchingDb?: boolean;
+  switchDbStatus?: string | null;
+  onSwitchDatabase?: (mongodbUri: string, mongodbDbName?: string) => Promise<void>;
   roleLabels: Record<RoleType, PersonaInfo>;
   enableDevAuth?: boolean;
 }
@@ -112,9 +130,22 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
   lastSyncTime = null,
   lastSyncChunks = null,
   onSyncMongo,
+  workspaceInfo = null,
+  isSwitchingDb = false,
+  switchDbStatus = null,
+  onSwitchDatabase,
   roleLabels,
   enableDevAuth = IS_DEV_ENV,
 }) => {
+  const brandName = workspaceInfo?.brand_name || "Enterprise AI";
+  const brandMonogram = workspaceInfo?.monogram || "E";
+  const companyName = workspaceInfo?.company_name || "Enterprise ERP";
+
+  useEffect(() => {
+    if (typeof document !== "undefined" && brandName) {
+      document.title = brandName;
+    }
+  }, [brandName]);
   const canOpenAdminSettings = canOpenAdminWorkspaceSettings(enableDevAuth, activeRole);
   const { showToast } = useToast();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -128,6 +159,28 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
   // Phase 6: User Profile & Protected Admin Settings Modals
   const [userProfileModalOpen, setUserProfileModalOpen] = useState(false);
   const [adminSettingsModalOpen, setAdminSettingsModalOpen] = useState(false);
+
+  // Light / Dark / System Theme state synced with OS preference and localStorage
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() => loadThemePreference());
+  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(() => detectSystemTheme());
+  const resolvedTheme: ResolvedTheme = resolveEffectiveTheme(themePreference, systemTheme);
+
+  useEffect(() => subscribeToSystemTheme(setSystemTheme), []);
+
+  useEffect(() => {
+    applyDocumentTheme(themePreference, resolvedTheme);
+  }, [themePreference, resolvedTheme]);
+
+  const handleChangeTheme = (nextPref: ThemePreference) => {
+    setThemePreference(nextPref);
+    saveThemePreference(nextPref);
+  };
+
+  const handleToggleTheme = () => {
+    const next = getNextToggledTheme(resolvedTheme);
+    handleChangeTheme(next);
+    showToast(`Switched to ${next === "dark" ? "Dark" : "Light"} Mode`, "info");
+  };
 
   // Conversation and Session Persistence Store (role-scoped to prevent cross-role leakage)
   const [conversations, setConversations] = useState<StoredConversation[]>(() => {
@@ -425,11 +478,11 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
       >
         {/* Brand Header */}
         <div className="fkh-sidebar-header">
-          <div className="fkh-brand-lockup" title="Fakhri AI">
+          <div className="fkh-brand-lockup" title={brandName}>
             <div className="fkh-brand-icon-box">
-              <FakhriLogoIcon size={17} />
+              <BrandLogoIcon size={17} letter={brandMonogram} />
             </div>
-            <span className="fkh-brand-title">Fakhri AI</span>
+            <span className="fkh-brand-title">{brandName}</span>
           </div>
           <div className="fkh-sidebar-header-actions">
             <IconButton
@@ -722,14 +775,14 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
                 type="button"
                 className="fkh-header-model-pill"
                 onClick={() => setContextualPanelOpen((prev) => !prev)}
-                title="View Fakhri AI Workspace Scope"
-                aria-label="Fakhri AI Workspace Scope"
+                title={`View ${brandName} Workspace Scope`}
+                aria-label={`${brandName} Workspace Scope`}
                 aria-expanded={contextualPanelOpen}
               >
                 <span className="fkh-header-model-emblem" aria-hidden="true">
                   <SparklesIcon size={13} />
                 </span>
-                <span className="fkh-header-model-name">Fakhri AI</span>
+                <span className="fkh-header-model-name">{brandName}</span>
                 <span className="fkh-header-model-tier">
                   {healthInfo?.status === "online" && (
                     <span className="fkh-header-live-dot" aria-hidden="true" />
@@ -781,6 +834,17 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
             </button>
 
             <div className="fkh-header-actions-capsule" role="group" aria-label="Workspace controls">
+              <IconButton
+                icon={resolvedTheme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}
+                title={resolvedTheme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+                aria-label={resolvedTheme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+                aria-pressed={resolvedTheme === "dark"}
+                onClick={handleToggleTheme}
+                variant="ghost"
+                size="sm"
+                className="fkh-header-capsule-btn fkh-theme-toggle-btn"
+              />
+              <span className="fkh-capsule-divider" aria-hidden="true" />
               <IconButton
                 icon={<DatabaseIcon size={16} />}
                 title="Open Dynamic Entity Explorer"
@@ -878,6 +942,9 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
             getToken={getActiveToken}
             embedded={true}
             isTemporary={isTemporaryChat}
+            brandName={brandName}
+            brandMonogram={brandMonogram}
+            companyName={companyName}
             activePersonaName={activePersona?.name}
             activePersonaTitle={activePersona?.title}
             activePersonaRole={activeRole}
@@ -919,6 +986,7 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
         lastSyncChunks={lastSyncChunks}
         healthInfo={healthInfo}
         activeTokenClaims={activeTokenClaims}
+        workspaceInfo={workspaceInfo}
       />
 
       {/* ====================================================================
@@ -932,6 +1000,11 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
         activePersona={activePersona}
         userSub={activeTokenClaims?.sub || detectedRole?.sub}
         enableDevAuth={enableDevAuth}
+        themePreference={themePreference}
+        resolvedTheme={resolvedTheme}
+        onChangeTheme={handleChangeTheme}
+        companyName={companyName}
+        emailDomain={workspaceInfo?.email_domain}
         onOpenSettings={() => setAdminSettingsModalOpen(true)}
         onSignOut={() => {
           setIsTemporaryChat(false);
@@ -959,11 +1032,15 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
           detectedRole={detectedRole}
           activeTokenClaims={activeTokenClaims}
           healthInfo={healthInfo}
+          workspaceInfo={workspaceInfo}
           isSyncing={isSyncing}
           syncStatus={syncStatus}
           lastSyncTime={lastSyncTime}
           lastSyncChunks={lastSyncChunks}
           onSyncMongo={onSyncMongo}
+          isSwitchingDb={isSwitchingDb}
+          switchDbStatus={switchDbStatus}
+          onSwitchDatabase={onSwitchDatabase}
           roleLabels={roleLabels}
           enableDevAuth={enableDevAuth}
         />
@@ -973,6 +1050,11 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
       <HelpSupportModal
         isOpen={helpModalOpen}
         onClose={() => setHelpModalOpen(false)}
+        brandName={brandName}
+        companyName={companyName}
+        supportContacts={workspaceInfo?.support_contacts}
+        supportEmail={workspaceInfo?.support_email}
+        supportPhone={workspaceInfo?.support_phone}
       />
 
       {/* 4. Unified Search Conversations & Topics Modal */}
@@ -980,6 +1062,7 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
         isOpen={searchModalOpen}
         activeRole={activeRole}
         conversations={visibleConversations}
+        suggestedTopics={workspaceInfo?.suggested_searches}
         onClose={() => setSearchModalOpen(false)}
         onSelectQuery={(q) => {
           setPendingPrompt({ id: String(Date.now()), text: q });
@@ -1009,6 +1092,8 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
         apiUrl={apiUrl}
         authToken={getActiveToken()}
         activeRole={activeRole}
+        quickEntities={workspaceInfo?.quick_entities}
+        directoryResources={workspaceInfo?.directory_resources}
         onClose={() => setEntityExplorerOpen(false)}
         onAskInChat={(q) => setPendingPrompt({ id: String(Date.now()), text: q })}
       />

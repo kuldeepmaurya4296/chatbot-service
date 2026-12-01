@@ -32,3 +32,4 @@ class ChatState(TypedDict, total=False):
     continuation_available: bool
     truncated: bool
     temporary: bool
+    token_usage: dict[str, Any]

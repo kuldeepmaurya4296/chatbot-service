@@ -10,7 +10,9 @@ import math
 import re
 from collections import Counter
 
-from app.rag.retriever import ROLE_ACCESS, RetrievedChunk, _build_where_clause
+from typing import Any
+
+from app.rag.retriever import ROLE_ACCESS, RetrievedChunk, _build_where_clause, chunk_identity_key, damerau_levenshtein
 
 TOKEN_PATTERN = re.compile(
     r"\d+(?:\.\d+)+|[\u0900-\u0963\u0970-\u097F\w]+", re.UNICODE
@@ -55,27 +57,99 @@ class BM25Index:
             t: math.log(1.0 + (self.n_docs - df + 0.5) / (df + 0.5))
             for t, df in self.doc_freqs.items()
         }
+        self._terms_by_len: dict[int, tuple[str, ...]] = {}
+        buckets: dict[int, list[str]] = {}
+        for t, df in self.doc_freqs.items():
+            if df >= 2 and len(t) >= 5 and t.isalpha():
+                buckets.setdefault(len(t), []).append(t)
+        self._terms_by_len = {k: tuple(v) for k, v in buckets.items()}
+
+    def _expand_token_group(self, token: str) -> tuple[str, ...]:
+        """Returns matching morphological singular/plural or single-edit fuzzy variants for one query token."""
+        if token in self.doc_freqs:
+            variants = [token]
+            if len(token) >= 3 and not token.endswith("s") and f"{token}s" in self.doc_freqs:
+                variants.append(f"{token}s")
+            elif len(token) >= 4 and token.endswith("s") and token[:-1] in self.doc_freqs:
+                variants.append(token[:-1])
+            return tuple(dict.fromkeys(variants))
+
+        # Singular/plural morphology check even when exact form isn't in doc_freqs (e.g. 'sla' -> 'slas')
+        if len(token) >= 3 and f"{token}s" in self.doc_freqs:
+            return (f"{token}s",)
+        if len(token) >= 4 and f"{token}es" in self.doc_freqs:
+            return (f"{token}es",)
+        if len(token) >= 5 and token.endswith("s") and token[:-1] in self.doc_freqs:
+            return (token[:-1],)
+        if len(token) >= 6 and token.endswith("ies") and f"{token[:-3]}y" in self.doc_freqs:
+            return (f"{token[:-3]}y",)
+        if len(token) >= 5 and token.endswith("y") and f"{token[:-1]}ies" in self.doc_freqs:
+            return (f"{token[:-1]}ies",)
+
+        if len(token) < 5 or not token.isalpha():
+            return (token,)
+        for cand_len in (len(token) - 1, len(token), len(token) + 1):
+            for term in self._terms_by_len.get(cand_len, ()):
+                if term[0] == token[0] and damerau_levenshtein(token, term) == 1:
+                    return (term,)
+        return (token,)
+
+    def _expand_fuzzy_tokens(self, tokens: list[str]) -> list[str]:
+        """Resolves morphological singular/plural forms and minor human typos against corpus terms."""
+        out: list[str] = []
+        for t in tokens:
+            for v in self._expand_token_group(t):
+                if v not in out:
+                    out.append(v)
+        return out
+
+    def search_scored(
+        self, query: str, top_n: int = 8
+    ) -> list[tuple[RetrievedChunk, float, int, int]]:
+        """Scores corpus documents using Okapi BM25 + term coordination, returning (chunk, score, matched, total)."""
+        raw_tokens = list(dict.fromkeys(tokenize_bm25(query)))
+        if not raw_tokens or self.n_docs == 0:
+            return []
+
+        token_groups: list[tuple[str, ...]] = [self._expand_token_group(t) for t in raw_tokens]
+        total_groups = len(token_groups)
+        avgdl = self.avgdl if self.avgdl > 0.0 else 1.0
+
+        scored: list[tuple[int, float, int]] = []
+        for idx, (tf, dl) in enumerate(zip(self.term_freqs, self.doc_lens)):
+            score = 0.0
+            matched_groups = 0
+            norm = 1.0 - self.b + self.b * (dl / avgdl)
+            for group in token_groups:
+                best_t_score = 0.0
+                hit = False
+                for t in group:
+                    freq = tf.get(t, 0)
+                    if freq > 0:
+                        hit = True
+                        numerator = freq * (self.k1 + 1.0)
+                        denominator = freq + self.k1 * norm
+                        cand_sc = self.idf.get(t, 0.0) * (numerator / denominator)
+                        if cand_sc > best_t_score:
+                            best_t_score = cand_sc
+                if hit:
+                    matched_groups += 1
+                    score += best_t_score
+            if score > 0.0:
+                if total_groups >= 2:
+                    coord = 0.65 + 0.35 * (matched_groups / total_groups)
+                    score *= coord
+                scored.append((idx, score, matched_groups))
+
+        scored.sort(key=lambda item: item[1], reverse=True)
+        return [
+            (self.corpus[idx], round(sc, 4), matched, total_groups)
+            for idx, sc, matched in scored[:top_n]
+        ]
 
     def search(self, query: str, top_n: int = 8) -> list[RetrievedChunk]:
         """Scores corpus documents using BM25 and returns the top-n matching chunks."""
-        tokens = tokenize_bm25(query)
-        if not tokens or self.n_docs == 0:
-            return []
-
-        scored: list[tuple[int, float]] = []
-        for idx, (tf, dl) in enumerate(zip(self.term_freqs, self.doc_lens)):
-            score = 0.0
-            norm = 1.0 - self.b + self.b * (dl / self.avgdl)
-            for t in tokens:
-                if t in tf:
-                    numerator = tf[t] * (self.k1 + 1.0)
-                    denominator = tf[t] + self.k1 * norm
-                    score += self.idf.get(t, 0.0) * (numerator / denominator)
-            if score > 0.0:
-                scored.append((idx, score))
-
-        scored.sort(key=lambda item: item[1], reverse=True)
-        return [self.corpus[idx] for idx, _ in scored[:top_n]]
+        return [chunk for chunk, _, _, _ in self.search_scored(query, top_n=top_n)]
 
 
 _BM25_CACHE: dict[tuple[str, str, str, str], BM25Index] = {}
@@ -99,7 +173,7 @@ def _fetch_role_chunks(
     )
 
     chunks: list[RetrievedChunk] = []
-    embeddings: dict[tuple[str, int], list[float]] = {}
+    embeddings: dict[Any, list[float]] = {}
     documents = data.get("documents") or []
     metadatas = data.get("metadatas") or []
     raw_embs = data.get("embeddings")
@@ -108,18 +182,17 @@ def _fetch_role_chunks(
     for doc, meta, emb in zip(documents, metadatas, embs_list):
         source = str(meta.get("source", "unknown"))
         idx = int(meta.get("chunk_index", 0))  # type: ignore[arg-type]
-        chunks.append(
-            RetrievedChunk(
-                text=doc,
-                source=source,
-                department=str(meta.get("department", "")),
-                access_level=str(meta.get("access_level", "")),
-                score=None,
-                chunk_index=idx,
-            )
+        chunk = RetrievedChunk(
+            text=doc,
+            source=source,
+            department=str(meta.get("department", "")),
+            access_level=str(meta.get("access_level", "")),
+            score=None,
+            chunk_index=idx,
         )
+        chunks.append(chunk)
         if emb is not None:
-            embeddings[(source, idx)] = list(emb)
+            embeddings[chunk_identity_key(chunk)] = list(emb)
     return chunks, embeddings
 
 

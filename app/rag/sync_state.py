@@ -138,7 +138,7 @@ class SyncLockManager:
 
 @dataclass
 class CollectionCheckpoint:
-    """Stores high-watermark timestamp, record hashes, and sync health metrics for a collection."""
+    """Stores watermark timestamp, batch resume state, hashes, and sync metrics for a collection."""
 
     collection_name: str
     last_sync_timestamp: str | None = None
@@ -146,6 +146,10 @@ class CollectionCheckpoint:
     total_records: int = 0
     total_chunks: int = 0
     record_hashes: dict[str, str] = field(default_factory=dict)
+    last_processed_doc_id: str | None = None
+    last_batch_number: int = 0
+    last_batch_timestamp: str | None = None
+    failed_doc_ids: list[str] = field(default_factory=list)
 
 
 class CheckpointManager:
@@ -163,7 +167,7 @@ class CheckpointManager:
             self._checkpoints = {}
             return self._checkpoints
         try:
-            raw = json.loads(self.checkpoint_path.read_text(encoding="utf-8"))
+            raw = json.loads(self.checkpoint_path.read_text(encoding="utf-8-sig"))
             self._checkpoints = {
                 name: CollectionCheckpoint(**item) for name, item in raw.items() if isinstance(item, dict)
             }
@@ -205,9 +209,13 @@ class CheckpointManager:
         total_records: int,
         total_chunks: int,
         status: str = "success",
+        last_processed_doc_id: str | None = None,
+        last_batch_number: int = 0,
+        failed_doc_ids: list[str] | None = None,
     ) -> None:
         """Updates collection checkpoint state with new timestamp and hashes and saves to disk."""
         iso_time = last_sync_time.astimezone(timezone.utc).isoformat()
+        existing = self._checkpoints.get(collection_name)
         ckpt = CollectionCheckpoint(
             collection_name=collection_name,
             last_sync_timestamp=iso_time,
@@ -215,6 +223,42 @@ class CheckpointManager:
             total_records=total_records,
             total_chunks=total_chunks,
             record_hashes=dict(record_hashes),
+            last_processed_doc_id=last_processed_doc_id or (existing.last_processed_doc_id if existing else None),
+            last_batch_number=last_batch_number or (existing.last_batch_number if existing else 0),
+            last_batch_timestamp=iso_time,
+            failed_doc_ids=list(failed_doc_ids) if failed_doc_ids is not None else [],
         )
         self._checkpoints[collection_name] = ckpt
         self.save()
+
+    def update_batch_progress(
+        self,
+        collection_name: str,
+        record_hashes: dict[str, str],
+        last_processed_doc_id: str | None,
+        batch_number: int,
+        total_chunks: int,
+        failed_doc_ids: list[str] | None = None,
+    ) -> None:
+        """Persists committed batch hashes and cursor progress without advancing final watermark."""
+        existing = self.get_checkpoint(collection_name)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        ckpt = CollectionCheckpoint(
+            collection_name=collection_name,
+            last_sync_timestamp=existing.last_sync_timestamp,
+            last_sync_status="in_progress",
+            total_records=len(record_hashes),
+            total_chunks=total_chunks,
+            record_hashes=dict(record_hashes),
+            last_processed_doc_id=last_processed_doc_id,
+            last_batch_number=batch_number,
+            last_batch_timestamp=now_iso,
+            failed_doc_ids=list(failed_doc_ids) if failed_doc_ids is not None else list(existing.failed_doc_ids),
+        )
+        self._checkpoints[collection_name] = ckpt
+        self.save()
+
+    def get_failed_doc_ids(self, collection_name: str) -> list[str]:
+        """Returns recorded failed document IDs for retry recovery in a collection."""
+        ckpt = self._checkpoints.get(collection_name)
+        return list(ckpt.failed_doc_ids) if ckpt else []

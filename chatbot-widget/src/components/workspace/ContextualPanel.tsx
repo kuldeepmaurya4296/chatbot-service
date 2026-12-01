@@ -7,12 +7,13 @@ import {
   XIcon,
   DatabaseIcon,
   ShieldCheckIcon,
-  FakhriLogoIcon,
+  BrandLogoIcon,
 } from "../ui/Icons";
 import { Badge } from "../ui/Badge";
 import { IconButton } from "../ui/IconButton";
 import type { PersonaInfo, RoleType, HealthTelemetry } from "./WorkspaceShell";
 import type { StoredConversation } from "../../services/sessionStore";
+import type { WorkspaceInfo } from "../../services/workspaceService";
 
 export interface ContextualPanelProps {
   isOpen: boolean;
@@ -26,6 +27,7 @@ export interface ContextualPanelProps {
   healthInfo?: HealthTelemetry;
   activeTokenClaims?: { role?: string; sub?: string; exp?: number } | null;
   isTemporary?: boolean;
+  workspaceInfo?: WorkspaceInfo | null;
 }
 
 export const ContextualPanel: React.FC<ContextualPanelProps> = ({
@@ -40,6 +42,7 @@ export const ContextualPanel: React.FC<ContextualPanelProps> = ({
   healthInfo,
   activeTokenClaims,
   isTemporary = false,
+  workspaceInfo = null,
 }) => {
   const [activeTab, setActiveTab] = useState<"scope" | "knowledge" | "telemetry">("scope");
 
@@ -68,7 +71,7 @@ export const ContextualPanel: React.FC<ContextualPanelProps> = ({
       {/* Panel Header */}
       <div className="fkh-contextual-header">
         <div className="fkh-contextual-title-wrap">
-          <FakhriLogoIcon size={16} />
+          <BrandLogoIcon size={16} letter={workspaceInfo?.monogram || "E"} />
           <h3 className="fkh-contextual-title">Workspace Context</h3>
         </div>
         <IconButton
@@ -237,10 +240,12 @@ export const ContextualPanel: React.FC<ContextualPanelProps> = ({
                 )}
               </div>
               <p style={{ margin: "4px 0 0", fontSize: "12.5px", fontWeight: 600, color: "var(--fkh-text-primary)" }}>
-                MongoDB Atlas Catalog
+                {workspaceInfo?.database_name ? `MongoDB: ${workspaceInfo.database_name}` : "MongoDB Atlas Catalog"}
               </p>
               <span style={{ fontSize: "11px", color: "var(--fkh-text-secondary)" }}>
-                HR, Operations, PSA Clients, Invoices, Departments
+                {workspaceInfo?.departments && workspaceInfo.departments.length > 0
+                  ? workspaceInfo.departments.map((d) => d.name).join(", ")
+                  : "HR, Operations, Clients, Invoices, Departments"}
               </span>
             </div>
 
@@ -249,6 +254,8 @@ export const ContextualPanel: React.FC<ContextualPanelProps> = ({
               <p style={{ margin: "4px 0 0", fontSize: "12.5px", fontWeight: 600, color: "var(--fkh-text-primary)" }}>
                 {lastSyncChunks !== null && lastSyncChunks !== undefined
                   ? `Synced (${lastSyncChunks} chunks upserted in last run)`
+                  : workspaceInfo?.indexed_chunks
+                  ? `Active (${workspaceInfo.indexed_chunks.toLocaleString()} indexed chunks)`
                   : "Vector Store Active (run sync to verify delta)"}
               </p>
               <span style={{ fontSize: "11px", color: "var(--fkh-text-secondary)" }}>

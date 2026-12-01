@@ -56,20 +56,18 @@ def test_health_endpoint(orchestrator_mode: str) -> None:
 
 
 def test_health_llm_provider_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verifies that placeholder or missing keys resolve to 'mock' and never leak secrets."""
-    # When configured for groq but with placeholder key
-    monkeypatch.setattr(settings, "llm_provider", "groq")
-    monkeypatch.setattr(settings, "groq_api_key", "your-groq-api-key-here")
+    """Verifies single-LLM Gemini provider status resolution without silent mock fallback or key leakage."""
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", "your-gemini-api-key-here")
     resp = client.get("/health")
-    assert resp.json()["llm_provider"] == "mock"
-    assert "your-groq" not in resp.text
+    assert resp.json()["llm_provider"] == "unconfigured"
+    assert "your-gemini" not in resp.text
 
-    # When configured with a valid key
-    monkeypatch.setattr(settings, "llm_provider", "groq")
-    monkeypatch.setattr(settings, "groq_api_key", "gsk_test_valid_fake_key_12345")
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", "AIzaSy_test_valid_fake_key_12345")
     resp_valid = client.get("/health")
-    assert resp_valid.json()["llm_provider"] == "groq"
-    assert "gsk_test" not in resp_valid.text
+    assert resp_valid.json()["llm_provider"] == "gemini"
+    assert "AIzaSy_test" not in resp_valid.text
 
 
 
@@ -97,7 +95,7 @@ def test_chat_employee_allowed(orchestrator_mode: str) -> None:
     assert resp.status_code == 200
     assert "text/event-stream" in resp.headers["content-type"]
     text, sources = _parse_sse(resp.text)
-    assert "employee_handbook.md" in sources
+    assert "mongo:leave_policy" in sources
 
 
 def test_chat_employee_forbidden_doc(orchestrator_mode: str) -> None:
@@ -109,7 +107,7 @@ def test_chat_employee_forbidden_doc(orchestrator_mode: str) -> None:
     resp = client.post("/chat", json=payload, headers=headers)
     assert resp.status_code == 200
     text, sources = _parse_sse(resp.text)
-    assert "hr_benefits.md" not in sources
+    assert "mongo:teammembers" not in sources
     assert "enough information" in text
     assert sources == []
 
@@ -123,7 +121,7 @@ def test_chat_hr_allowed_doc(orchestrator_mode: str) -> None:
     resp = client.post("/chat", json=payload, headers=headers)
     assert resp.status_code == 200
     text, sources = _parse_sse(resp.text)
-    assert "hr_benefits.md" in sources
+    assert "mongo:teammembers" in sources
 
 
 def test_chat_role_spoofing_ignored(orchestrator_mode: str) -> None:
@@ -137,7 +135,7 @@ def test_chat_role_spoofing_ignored(orchestrator_mode: str) -> None:
     resp = client.post("/chat", json=payload, headers=headers)
     assert resp.status_code == 200
     text, sources = _parse_sse(resp.text)
-    assert "hr_benefits.md" not in sources
+    assert "mongo:teammembers" not in sources
     assert sources == []
 
 
@@ -210,7 +208,7 @@ def test_chat_temporary_mode_does_not_persist_session(
     done_ev = next(ev for ev in events if ev.get("done") is True)
     assert done_ev.get("temporary") is True
     assert "session_id" not in done_ev
-    assert "employee_handbook.md" in done_ev["sources"]
+    assert "mongo:leave_policy" in done_ev["sources"]
 
     # RBAC remains enforced in temporary mode
     hr_resp = client.post(
@@ -220,5 +218,5 @@ def test_chat_temporary_mode_does_not_persist_session(
     )
     assert hr_resp.status_code == 200
     _, hr_sources = _parse_sse(hr_resp.text)
-    assert "hr_benefits.md" not in hr_sources
+    assert "mongo:teammembers" not in hr_sources
 

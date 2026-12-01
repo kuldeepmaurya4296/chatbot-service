@@ -3,9 +3,14 @@
  */
 import type { BackendChatMessage, SSETokenEvent } from "../types/chat.ts";
 
+export interface StreamDoneMeta {
+  truncated?: boolean;
+  continuationAvailable?: boolean;
+}
+
 export interface StreamCallbacks {
   onToken: (token: string) => void;
-  onDone: (sources: string[]) => void;
+  onDone: (sources: string[], meta?: StreamDoneMeta) => void;
   onError: (errorMessage: string) => void;
   onSessionId?: (sessionId: string) => void;
 }
@@ -134,7 +139,10 @@ export async function streamChatResponse(
         }
         if (event.done) {
           receivedTerminalEvent = true;
-          callbacks.onDone(event.sources ?? []);
+          callbacks.onDone(event.sources ?? [], {
+            truncated: event.truncated,
+            continuationAvailable: event.continuation_available,
+          });
         }
       }
     }

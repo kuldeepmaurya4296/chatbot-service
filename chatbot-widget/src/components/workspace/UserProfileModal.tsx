@@ -4,11 +4,12 @@
  * Does not expose raw JWT tokens to protect credentials.
  */
 import React from "react";
-import { UserIcon, ShieldCheckIcon, SettingsIcon, XIcon } from "../ui/Icons";
+import { UserIcon, ShieldCheckIcon, SettingsIcon, XIcon, SunIcon, MoonIcon, MonitorIcon } from "../ui/Icons";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import type { PersonaInfo, RoleType } from "./WorkspaceShell";
+import type { ResolvedTheme, ThemePreference } from "../../services/themeManager";
 
 export interface UserProfileModalProps {
   isOpen: boolean;
@@ -19,6 +20,11 @@ export interface UserProfileModalProps {
   onOpenSettings: () => void;
   onSignOut: () => void;
   enableDevAuth?: boolean;
+  themePreference?: ThemePreference;
+  resolvedTheme?: ResolvedTheme;
+  onChangeTheme?: (preference: ThemePreference) => void;
+  companyName?: string;
+  emailDomain?: string;
 }
 
 export const UserProfileModal: React.FC<UserProfileModalProps> = ({
@@ -30,15 +36,21 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   onOpenSettings,
   onSignOut,
   enableDevAuth = false,
+  themePreference = "system",
+  resolvedTheme = "light",
+  onChangeTheme,
+  companyName = "Enterprise ERP",
+  emailDomain = "company.internal",
 }) => {
   if (!isOpen) return null;
 
   const displayName = activePersona ? activePersona.name : "Unauthenticated Guest";
+  const safeDomain = emailDomain || "company.internal";
   const displayEmail = userSub
     ? userSub
     : activePersona
-    ? `${activePersona.name.toLowerCase().replace(/[^a-z0-9]/g, ".")}@fakhri.internal`
-    : "guest@fakhri.internal";
+    ? `${activePersona.name.toLowerCase().replace(/[^a-z0-9]/g, ".")}@${safeDomain}`
+    : `guest@${safeDomain}`;
 
   const getInitials = (name: string): string => {
     const parts = name.split(" ").filter(Boolean);
@@ -93,7 +105,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                   GUEST
                 </Badge>
               )}
-              <span className="fkh-profile-org-label">Fakhri IT Services</span>
+              <span className="fkh-profile-org-label">{companyName}</span>
             </div>
           </div>
         </div>
@@ -134,6 +146,47 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Theme & Readability Preference */}
+        {onChangeTheme && (
+          <div className="fkh-profile-section">
+            <span className="fkh-section-heading">
+              Appearance Theme (Active: {resolvedTheme === "dark" ? "Dark" : "Light"})
+            </span>
+            <div className="fkh-theme-segmented" role="radiogroup" aria-label="Appearance Theme">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={themePreference === "light"}
+                className={`fkh-theme-segment-btn ${themePreference === "light" ? "is-active" : ""}`}
+                onClick={() => onChangeTheme("light")}
+              >
+                <SunIcon size={14} />
+                <span>Light</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={themePreference === "dark"}
+                className={`fkh-theme-segment-btn ${themePreference === "dark" ? "is-active" : ""}`}
+                onClick={() => onChangeTheme("dark")}
+              >
+                <MoonIcon size={14} />
+                <span>Dark</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={themePreference === "system"}
+                className={`fkh-theme-segment-btn ${themePreference === "system" ? "is-active" : ""}`}
+                onClick={() => onChangeTheme("system")}
+              >
+                <MonitorIcon size={14} />
+                <span>System</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Security Notice */}
         <div className="fkh-profile-security-callout">

@@ -21,10 +21,12 @@ from app.models.entities import (
 )
 from app.rag.entity_lookup import _get_read_db
 from app.rag.entity_pagination import (
+    DEFAULT_PAGE_SIZE,
     _sanitize_record,
     build_batch_page_response,
     count_related_records as _count_rel_impl,
     get_related_records as _get_rel_impl,
+    resolve_offset_and_limit,
     verify_completeness,
 )
 from app.rag.entity_resolver import resolve_entity as _resolve_impl, search_entity as _search_impl
@@ -182,6 +184,305 @@ def get_entity_details(
     )
 
 
+def _tquery(
+    base: dict[str, Any],
+    col: str,
+    role: str,
+    client_id: str | None = None,
+    company_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Wraps a MongoDB filter with verified tenant/client isolation predicates."""
+    from app.rag.entity_pagination import build_tenant_mongo_filter  # noqa: PLC0415
+
+    return build_tenant_mongo_filter(
+        base, role=role, client_id=client_id, company_id=company_id, collection_name=col
+    )
+
+
+_NAMED_COLLECTION_ALIASES: tuple[tuple[str, str], ...] = (
+    ("soptemplates", "soptemplates"),
+    ("sop templates", "soptemplates"),
+    ("sop template", "soptemplates"),
+    ("clientsignoffs", "clientsignoffs"),
+    ("client signoffs", "clientsignoffs"),
+    ("client sign-offs", "clientsignoffs"),
+    ("emailtemplates", "emailtemplates"),
+    ("email templates", "emailtemplates"),
+    ("reportdefinitions", "reportdefinitions"),
+    ("report definitions", "reportdefinitions"),
+    ("resourcecapacities", "resourcecapacities"),
+    ("resource capacities", "resourcecapacities"),
+    ("orgmemberships", "orgmemberships"),
+    ("org memberships", "orgmemberships"),
+    ("orgversions", "orgversions"),
+    ("org versions", "orgversions"),
+)
+
+
+_CATALOG_COLLECTION_ALIASES: tuple[tuple[str, str], ...] = (
+    ("departments", "departments"),
+    ("clientsettings", "clientsettings"),
+    ("client settings", "clientsettings"),
+    ("platformroles", "platformroles"),
+    ("platform roles", "platformroles"),
+    ("accounttypes", "accounttypes"),
+    ("account types", "accounttypes"),
+    ("platformserviceconfigs", "platformserviceconfigs"),
+    ("platform service configs", "platformserviceconfigs"),
+    ("erp system settings", "settings"),
+    ("system settings", "settings"),
+    ("erp settings", "settings"),
+    ("kpiperiods", "kpiperiods"),
+    ("kpi periods", "kpiperiods"),
+    ("kpi period", "kpiperiods"),
+    ("kpidefinitions", "kpidefinitions"),
+    ("kpi definitions", "kpidefinitions"),
+    ("kpi definition", "kpidefinitions"),
+    ("targetbenchmark", "kpidefinitions"),
+    ("target benchmark", "kpidefinitions"),
+    ("kpitargets", "kpitargets"),
+    ("kpi targets", "kpitargets"),
+    ("kpiassignments", "kpiassignments"),
+    ("kpi assignments", "kpiassignments"),
+    ("kpicorrections", "kpicorrections"),
+    ("kpi corrections", "kpicorrections"),
+    ("metriclibraries", "metriclibraries"),
+    ("metric library", "metriclibraries"),
+    ("metric libraries", "metriclibraries"),
+    ("scoresnapshots", "scoresnapshots"),
+    ("score snapshots", "scoresnapshots"),
+    ("performance records", "kpiperformancerecords"),
+    ("kpiperformancerecords", "kpiperformancerecords"),
+    ("contracts", "contracts"),
+    ("client contracts", "contracts"),
+    ("attendances", "attendances"),
+    ("attendance", "attendances"),
+    ("leaverequests", "leaverequests"),
+    ("leave requests", "leaverequests"),
+    ("employeedocuments", "employeedocuments"),
+    ("feedbacks", "feedbacks"),
+    ("npssurveys", "npssurveys"),
+    ("hsns", "hsns"),
+    ("hsn codes", "hsns"),
+    ("coupons", "coupons"),
+    ("platformplans", "platformplans"),
+    ("platform plans", "platformplans"),
+    ("flexsellattributions", "flexsellattributions"),
+    ("flexsell attribution", "flexsellattributions"),
+)
+
+
+def _format_catalog_collection_lines(
+    col: str,
+    docs: list[dict[str, Any]],
+) -> list[str]:
+    """Formats small live MongoDB config and catalog collections cleanly to prevent stale Chroma drift."""
+    lines: list[str] = []
+    if col == "departments":
+        for d in docs[:10]:
+            c = _sanitize_record(d)
+            lines.append(
+                f"- **{c.get('name')}** | code={c.get('code') or 'None'} | status={c.get('status')} "
+                f"| isDefault={c.get('isDefault')} | pillar={c.get('pillar')} | industryProfile={c.get('industryProfile')} "
+                f"| createdAt={str(c.get('createdAt', ''))[:19]} | description={str(c.get('description') or '')[:120]}"
+            )
+    elif col == "clientsettings" and docs:
+        c = _sanitize_record(docs[0])
+        sr_fields = [
+            f"{f.get('fieldName')} (`{f.get('fieldKey')}`, type={f.get('fieldType')}, required={f.get('required')}, order={f.get('order')})"
+            for f in (c.get("salesReportFields") or []) if isinstance(f, dict)
+        ]
+        lines.append(f"- **salesReportFields ({len(sr_fields)})**: {', '.join(sr_fields) if sr_fields else 'None'}")
+        lines.append(f"- **adminPermissions**: {c.get('adminPermissions')}")
+        lines.append(f"- **backup**: {c.get('backup')}")
+        lines.append(f"- **migration**: {c.get('migration')}")
+    elif col == "platformroles":
+        for d in docs[:20]:
+            c = _sanitize_record(d)
+            lines.append(
+                f"- **{c.get('name')}** | slug=`{c.get('slug')}` | industryProfile={c.get('industryProfile')} | isSystemDefault={c.get('isSystemDefault')}"
+            )
+    elif col == "accounttypes":
+        for d in docs[:10]:
+            c = _sanitize_record(d)
+            tag_names = [t.get("name") for t in (c.get("tags") or []) if isinstance(t, dict) and t.get("name")]
+            lines.append(
+                f"- **{c.get('name')}** (slug=`{c.get('slug')}`) | order={c.get('order')} | color={c.get('color')} "
+                f"| isActive={c.get('isActive')}" + (f" | tags={tag_names}" if tag_names else "")
+            )
+    elif col == "platformserviceconfigs":
+        from app.config import settings  # noqa: PLC0415
+
+        db_override_key = (settings.mongodb_db_name or "").strip().replace(".", "_dot_")
+        for d in docs[:60]:
+            c = _sanitize_record(d)
+            ov = c.get("workspaceOverrides") or {}
+            active_ov = ov.get(db_override_key) if (isinstance(ov, dict) and db_override_key) else None
+            ov_str = f" | {db_override_key}={active_ov}" if active_ov else ""
+            lines.append(
+                f"- **{c.get('serviceKey')}** ({c.get('name')}) | pillar={c.get('pillar')} | defaultStatus={c.get('defaultStatus')}{ov_str}"
+                + (f" | desc={str(c.get('description') or '')[:120]}" if c.get("description") else "")
+            )
+    elif col == "settings" and docs:
+        c = _sanitize_record(docs[0])
+        for key in ("sla", "emailNotifications", "system", "defaults", "approvalPolicy"):
+            if key in c:
+                lines.append(f"- **{key}**: {c.get(key)}")
+    elif col == "kpiperiods":
+        from app.rag.entity_lookup import _fmt_kpi_period  # noqa: PLC0415
+
+        for d in docs[:12]:
+            c = _sanitize_record(d)
+            ist_win = _fmt_kpi_period(d.get("startDate"), d.get("endDate"))
+            lines.append(
+                f"- **{c.get('label') or c.get('code') or 'Period'}** | type={c.get('periodType')} "
+                f"| status={c.get('status')} | window={ist_win}"
+            )
+    elif col == "kpidefinitions":
+        for d in docs[:30]:
+            c = _sanitize_record(d)
+            lines.append(
+                f"- **{c.get('name')}** (`{c.get('code')}`) | unit={c.get('unit')} | direction={c.get('direction')} "
+                f"| targetBenchmark={c.get('targetBenchmark')} | desc={str(c.get('description') or '')[:220]}"
+            )
+    elif col == "metriclibraries":
+        for d in docs[:20]:
+            c = _sanitize_record(d)
+            lines.append(
+                f"- **{c.get('metricKey') or c.get('name')}** ({c.get('name')}) | category={c.get('category')} "
+                f"| measurement={c.get('measurement')} | unit={c.get('unit')} | industryProfile={c.get('industryProfile')} "
+                f"| status={c.get('status')} | calc={c.get('suggestedCalculation')}"
+            )
+    elif col == "hsns":
+        for d in docs[:20]:
+            c = _sanitize_record(d)
+            lines.append(f"- **HSN `{c.get('hsnCode')}`**: {c.get('description')} (GST={c.get('gstRate', 'N/A')})")
+    elif col == "coupons":
+        for d in docs[:20]:
+            c = _sanitize_record(d)
+            lines.append(
+                f"- **`{c.get('code')}`** | type={c.get('discountType')} | value={c.get('discountValue') or c.get('value')} "
+                f"| active={c.get('isActive')} | status={c.get('status')}"
+            )
+    elif col == "platformplans":
+        for d in docs[:15]:
+            c = _sanitize_record(d)
+            lines.append(f"- **{c.get('name')}** | pricing={c.get('pricing')} | status={c.get('status')}")
+    elif col in ("pricingplans", "catalogservices", "subscriptionevents", "flexsellattributions", "jobapplications", "orgversions"):
+        for d in docs[:15]:
+            c = _sanitize_record(d)
+            pairs = [f"{k}={v}" for k, v in c.items() if k not in ("_id", "__v", "updatedAt") and v not in (None, "", [], {})]
+            lines.append(f"- {' | '.join(pairs[:8])}")
+    return lines
+
+
+def inspect_mentioned_collection_for_chat(
+    query: str,
+    role: str,
+    client_id: str | None = None,
+    company_id: str | None = None,
+    db: Database[dict[str, Any]] | None = None,
+) -> list[RetrievedChunk]:
+    """Returns RBAC-filtered live record counts and metadata when query explicitly inspects named collections."""
+    norm_role = role.lower().strip()
+    if norm_role not in ROLE_ACCESS or norm_role == "client":
+        return []
+    q_low = (query or "").lower()
+
+    from app.rag.db_brain import get_cached_brain, learn_db_brain  # noqa: PLC0415
+    from app.rag.mongo_catalog import APPROVED_COLLECTIONS, classify_collection_spec  # noqa: PLC0415
+
+    mentioned: list[str] = []
+    for phrase, col in (*_NAMED_COLLECTION_ALIASES, *_CATALOG_COLLECTION_ALIASES):
+        if re.search(rf"\b{re.escape(phrase)}\b", q_low) and col not in mentioned:
+            mentioned.append(col)
+
+    brain = learn_db_brain(db) if db is not None else get_cached_brain()
+    if brain is not None:
+        for alias, col in brain.alias_to_collection:
+            if col in mentioned:
+                continue
+            # Match any DB's exact collection name (>=6 chars) or multi-word spaced phrase dynamically
+            if (alias == col and len(alias) >= 6) or (" " in alias and col not in ("users", "leads", "tasks", "notes", "teams")):
+                if re.search(rf"\b{re.escape(alias)}\b", q_low):
+                    mentioned.append(col)
+
+    if not mentioned:
+        return []
+
+    active_db = db if db is not None else _get_read_db()
+    if active_db is None:
+        return []
+
+    allowed_levels = set(ROLE_ACCESS[norm_role])
+    chunks: list[RetrievedChunk] = []
+    for col in mentioned[:6]:
+        spec = APPROVED_COLLECTIONS.get(col) or classify_collection_spec(col)
+        if spec is None or spec.access_level not in allowed_levels:
+            continue
+        filt = _tquery({}, col, norm_role, client_id=client_id, company_id=company_id)
+        if filt is None:
+            continue
+        try:
+            total = active_db[col].count_documents(filt)
+        except Exception:
+            continue
+        lines = [
+            f"# Live MongoDB Collection Inspection: `mongo:{col}`",
+            f"- **Collection Name**: `{col}` (Access Level: `{spec.access_level}`)",
+            f"- **Total Stored Documents**: {total}",
+        ]
+        if total == 0:
+            lines.append(
+                f"- **Empty Collection Notice**: `{col}` currently contains 0 stored operational records in the database. "
+                "Do NOT invent sample records; distinguish feature enablement in `platformserviceconfigs` from empty stored data."
+            )
+        elif col == "orgmemberships":
+            for st in ("department", "team"):
+                st_filt = _tquery({"scopeType": st}, col, norm_role, client_id=client_id, company_id=company_id)
+                if st_filt is not None:
+                    lines.append(f"- **`scopeType={st}` count**: {active_db[col].count_documents(st_filt)}")
+            for doc in active_db[col].find(filt).limit(3):
+                clean = _sanitize_record(doc)
+                lines.append(
+                    f"- Sample: scopeType={clean.get('scopeType')} | role={clean.get('role')} | status={clean.get('status')} | isPrimary={clean.get('isPrimary')}"
+                )
+        elif col in {
+            "departments", "clientsettings", "platformroles", "accounttypes",
+            "platformserviceconfigs", "settings", "kpiperiods", "kpidefinitions",
+            "metriclibraries", "hsns", "coupons", "platformplans",
+            "pricingplans", "catalogservices", "subscriptionevents",
+            "flexsellattributions", "jobapplications", "orgversions",
+        }:
+            fetch_lim = 60 if col == "platformserviceconfigs" else (15 if col in ("subscriptionevents", "jobapplications", "flexsellattributions", "orgversions") else 30)
+            cur = active_db[col].find(filt)
+            if col in ("subscriptionevents", "jobapplications", "flexsellattributions", "orgversions") and hasattr(cur, "sort"):
+                cur = cur.sort("_id", -1)
+            docs = list(cur.limit(fetch_lim))
+            cat_lines = _format_catalog_collection_lines(col, docs)
+            if cat_lines:
+                lines.extend(cat_lines)
+        else:
+            cur = active_db[col].find(filt)
+            if hasattr(cur, "sort"):
+                cur = cur.sort("_id", -1)
+            for doc in cur.limit(5):
+                clean = _sanitize_record(doc)
+                summary = ", ".join(f"{k}={v}" for k, v in list(clean.items())[:8])
+                lines.append(f"- Record: {summary}")
+        chunks.append(
+            RetrievedChunk(
+                text="\n".join(lines),
+                source=f"mongo:{col}",
+                department=spec.department,
+                access_level=spec.access_level,
+                score=1.0,
+                chunk_index=0,
+            )
+        )
+    return chunks
+
+
 def _find_edge_by_name(source_collection: str, relation_name: str) -> RelationshipEdgeSpec | None:
     """Finds configured edge matching relation_name cleanly."""
     for edge in CONFIGURED_RELATIONSHIPS:
@@ -228,8 +529,12 @@ def get_related_records(
     entity_type: str | None = None,
     offset: int = 0,
     cursor: str | None = None,
-    batch_size: int = 25,
+    batch_size: int = DEFAULT_PAGE_SIZE,
+    page: int | None = None,
+    limit: int | None = None,
     search_filter: str | None = None,
+    sort_by: str | None = None,
+    sort_dir: str = "desc",
     client_id: str | None = None,
     company_id: str | None = None,
     db: Database[dict[str, Any]] | None = None,
@@ -253,14 +558,26 @@ def get_related_records(
     parent_docs = _resolve_parent_docs_for_edge(
         active_db, resolved, root_doc, edge, role, client_id=client_id, company_id=company_id
     )
+    start_off, eff_size = resolve_offset_and_limit(
+        page=page, offset=offset, cursor=cursor, limit=limit, batch_size=batch_size
+    )
     total, recs, has_more, nxt, accessible, _ = _get_rel_impl(
-        active_db, edge, parent_docs, role=role, offset=offset, batch_size=batch_size,
-        search_filter=search_filter, cursor=cursor, client_id=client_id, company_id=company_id,
+        active_db,
+        edge,
+        parent_docs,
+        role=role,
+        offset=start_off,
+        batch_size=eff_size,
+        search_filter=search_filter,
+        cursor=None,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        client_id=client_id,
+        company_id=company_id,
     )
     if not accessible:
         return None
-    start_off = int(cursor) if (cursor is not None and cursor.isdigit()) else max(0, offset)
-    return build_batch_page_response(resolved.id, resolved.type, edge, total, recs, start_off, batch_size, has_more, nxt)
+    return build_batch_page_response(resolved.id, resolved.type, edge, total, recs, start_off, eff_size, has_more, nxt)
 
 
 def _resolve_parent_docs_for_edge(
@@ -295,8 +612,12 @@ def get_next_batch(
     role: str,
     cursor: str | None = None,
     offset: int = 0,
-    batch_size: int = 25,
+    batch_size: int = DEFAULT_PAGE_SIZE,
+    page: int | None = None,
+    limit: int | None = None,
     search_filter: str | None = None,
+    sort_by: str | None = None,
+    sort_dir: str = "desc",
     entity_type: str | None = None,
     client_id: str | None = None,
     company_id: str | None = None,
@@ -311,7 +632,11 @@ def get_next_batch(
         offset=offset,
         cursor=cursor,
         batch_size=batch_size,
+        page=page,
+        limit=limit,
         search_filter=search_filter,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
         client_id=client_id,
         company_id=company_id,
         db=db,

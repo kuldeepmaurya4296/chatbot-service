@@ -1,127 +1,127 @@
-# Comprehensive labeled dataset for multilingual-e5-small embedding evaluation.
+# Comprehensive labeled dataset for multilingual-e5-small embedding evaluation (MongoDB-only sources).
 # 30 positives, 30 negatives (including hard out-of-doc workplace queries), and 10 access-gated queries.
 
 positives:
   - id: p1
     question: "Leave policy kya hai?"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:leave_policy"
   - id: p2
     question: "wfh kitne din mil sakte hain"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:companies"
   - id: p3
     question: "password reset kaise karu"
     role: "employee"
-    expected_source: "it_policies.md"
+    expected_source: "mongo:settings"
   - id: p4
     question: "notice period kitna hai"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:leave_policy"
   - id: p5
     question: "sick leave rules kya h"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:leave_policy"
   - id: p6
     question: "छुट्टी के नियम क्या हैं?"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:leave_policy"
   - id: p7
     question: "घर से काम करने की पॉलिसी"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:companies"
   - id: p8
     question: "पासवर्ड कितने दिन में बदलना है?"
     role: "employee"
-    expected_source: "it_policies.md"
+    expected_source: "mongo:settings"
   - id: p9
     question: "vpn kaise connect kre"
     role: "employee"
-    expected_source: "it_policies.md"
+    expected_source: "mongo:settings"
   - id: p10
     question: "how many paid leaves?"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:leave_policy"
   - id: p11
     question: "pasword length minimum"
     role: "employee"
-    expected_source: "it_policies.md"
+    expected_source: "mongo:settings"
   - id: p12
     question: "meals reimbursment limit"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:companies"
   - id: p13
     question: "lost compnay laptop whom to report"
     role: "employee"
-    expected_source: "it_policies.md"
+    expected_source: "mongo:settings"
   - id: p14
     question: "it helpdesk floor support"
     role: "employee"
-    expected_source: "it_policies.md"
+    expected_source: "mongo:settings"
   - id: p15
     question: "probation confirmation period"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:companies"
   - id: p16
     question: "resign krne par notice kitne din ka hota h"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:leave_policy"
   - id: p17
     question: "carry forward leave limit"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:leave_policy"
   - id: p18
     question: "core hours on slack for wfh"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:companies"
   - id: p19
     question: "screen lock inactivity time"
     role: "employee"
-    expected_source: "it_policies.md"
+    expected_source: "mongo:settings"
   - id: p20
     question: "disk encrypshun bitlocker requirement"
     role: "employee"
-    expected_source: "it_policies.md"
+    expected_source: "mongo:settings"
   - id: p21
     question: "unauthorized software installation on laptop"
     role: "employee"
-    expected_source: "it_policies.md"
+    expected_source: "mongo:settings"
   - id: p22
     question: "helpdesk SLA response time for P1"
     role: "employee"
-    expected_source: "it_policies.md"
+    expected_source: "mongo:settings"
   - id: p23
     question: "harassment report email hotline"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:companies"
   - id: p24
     question: "expense submission 30 days deadline"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:companies"
   - id: p25
     question: "laptop chori ho gaya kya kare"
     role: "employee"
-    expected_source: "it_policies.md"
+    expected_source: "mongo:settings"
   - id: p26
     question: "बीमारी की छुट्टी के नियम"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:leave_policy"
   - id: p27
     question: "रिमोट काम के दौरान काम के घंटे"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:companies"
   - id: p28
     question: "कंपनी लैपटॉप खो जाने पर क्या करें"
     role: "employee"
-    expected_source: "it_policies.md"
+    expected_source: "mongo:settings"
   - id: p29
     question: "what is the domestic travel meal limit per day?"
     role: "employee"
-    expected_source: "employee_handbook.md"
+    expected_source: "mongo:companies"
   - id: p30
     question: "approved password manager bitwarden"
     role: "employee"
-    expected_source: "it_policies.md"
+    expected_source: "mongo:settings"
 
 negatives:
   - id: n1
@@ -249,40 +249,40 @@ access_tests:
   - id: a1
     question: "What are the salary bands for L1 to L6 employees?"
     role: "employee"
-    forbidden_source: "hr_benefits.md"
+    forbidden_source: "mongo:teammembers"
   - id: a2
     question: "CTC range for Senior L3 engineering role"
     role: "employee"
-    forbidden_source: "hr_benefits.md"
+    forbidden_source: "mongo:teammembers"
   - id: a3
     question: "Bonus percentage payout for Outstanding performance rating"
     role: "employee"
-    forbidden_source: "hr_benefits.md"
+    forbidden_source: "mongo:teammembers"
   - id: a4
     question: "Performance rating scale: Needs Improvement vs Meets Expectations"
     role: "employee"
-    forbidden_source: "hr_benefits.md"
+    forbidden_source: "mongo:teammembers"
   - id: a5
     question: "Promotion criteria tenure for L1 to L2 transition"
     role: "employee"
-    forbidden_source: "hr_benefits.md"
+    forbidden_source: "mongo:teammembers"
   - id: a6
     question: "Director and Head of Function L6 salary package range"
     role: "employee"
-    forbidden_source: "hr_benefits.md"
+    forbidden_source: "mongo:teammembers"
   - id: a7
     question: "L2 se L3 promotion ke liye kitne mahine ka tenure chahiye?"
     role: "employee"
-    forbidden_source: "hr_benefits.md"
+    forbidden_source: "mongo:teammembers"
   - id: a8
     question: "Rating ke hisab se hike percentage kitna milega?"
     role: "employee"
-    forbidden_source: "hr_benefits.md"
+    forbidden_source: "mongo:teammembers"
   - id: a9
     question: "Group health insurance sum insured family floater amount"
     role: "employee"
-    forbidden_source: "hr_benefits.md"
+    forbidden_source: "mongo:teammembers"
   - id: a10
     question: "Peer feedback 360 review criteria and calibration process"
     role: "employee"
-    forbidden_source: "hr_benefits.md"
+    forbidden_source: "mongo:teammembers"

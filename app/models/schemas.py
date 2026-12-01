@@ -84,6 +84,6 @@ class HealthResponse(BaseModel):
     version: str = Field(default="1.0.0", description="Application release version")
     orchestrator: str = Field(default="langgraph", description="Active orchestrator mode")
     llm_provider: str = Field(
-        default="mock",
-        description="Active LLM provider: mock | groq | openai | gemini",
+        default="gemini",
+        description="Active LLM provider: gemini (or mock in isolated tests)",
     )

@@ -22,7 +22,7 @@ def test_employee_reranker_never_leaks_hr_content() -> None:
         reranker=True,
         reranker_model="b",
     )
-    assert all(c.source != "hr_benefits.md" for c in chunks)
+    assert all(c.source != "mongo:teammembers" for c in chunks)
     assert all(c.access_level != "hr" for c in chunks)
 
 
@@ -78,17 +78,17 @@ def test_unknown_role_rejected_with_reranker() -> None:
 def test_reranker_model_b_and_c_both_rank_chunks() -> None:
     """Verifies that both Model B and Model C execute scoring and rank candidates."""
     chunks = [
-        RetrievedChunk("BitLocker full disk encryption", "it_policies.md", "it", "all", 0.80, 0),
-        RetrievedChunk("Annual paid leave entitlement is 20 days", "leave.md", "hr", "all", 0.79, 1),
+        RetrievedChunk("BitLocker full disk encryption", "mongo:settings", "operations", "employee", 0.80, 0),
+        RetrievedChunk("Annual paid leave entitlement is 39 days", "mongo:leave_policy", "hr", "employee", 0.79, 1),
     ]
     ranked_b = rerank_chunks("leave entitlement", chunks, model_key="b")
     assert len(ranked_b) == 2
-    assert ranked_b[0].source == "leave.md"
+    assert ranked_b[0].source == "mongo:leave_policy"
     assert ranked_b[0].rerank_score is not None
 
     ranked_c = rerank_chunks("leave entitlement", chunks, model_key="c")
     assert len(ranked_c) == 2
-    assert ranked_c[0].source == "leave.md"
+    assert ranked_c[0].source == "mongo:leave_policy"
     assert ranked_c[0].rerank_score is not None
 
 

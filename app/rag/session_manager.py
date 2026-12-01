@@ -21,6 +21,7 @@ _MEMORY_SESSIONS: dict[str, dict[str, Any]] = {}
 _MONGO_INDEXED: bool = False
 _MONGO_COL: Collection[dict[str, Any]] | None = None
 _MONGO_TRIED: bool = False
+_MONGO_RETRY_AFTER: float = 0.0
 
 
 def _get_utc_now_iso() -> str:
@@ -68,12 +69,17 @@ def _enforce_production_persistence_check(exc: Exception | None = None) -> None:
 
 
 def _get_mongo_collection() -> Collection[dict[str, Any]] | None:
-    """Attempts to acquire MongoDB chat_sessions collection, caching status to avoid latency."""
-    global _MONGO_INDEXED, _MONGO_COL, _MONGO_TRIED
-    if _MONGO_TRIED:
+    """Attempts to acquire MongoDB chat_sessions collection, retrying cleanly after transient failure cooldown."""
+    import time as _time  # noqa: PLC0415
+
+    global _MONGO_INDEXED, _MONGO_COL, _MONGO_TRIED, _MONGO_RETRY_AFTER
+    if _MONGO_COL is not None:
         return _MONGO_COL
+    if _MONGO_TRIED and (_MONGO_RETRY_AFTER == 0.0 or _time.monotonic() < _MONGO_RETRY_AFTER):
+        return None
     _MONGO_TRIED = True
     if not settings.mongodb_uri:
+        _MONGO_RETRY_AFTER = 0.0
         return None
     try:
         from app.rag.mongo_ingest import _connect_mongo  # noqa: PLC0415
@@ -85,10 +91,12 @@ def _get_mongo_collection() -> Collection[dict[str, Any]] | None:
             col.create_index([("user_id", 1), ("updated_at", -1)])
             _MONGO_INDEXED = True
         _MONGO_COL = col
+        _MONGO_RETRY_AFTER = 0.0
         return _MONGO_COL
     except Exception as exc:
         _logger.debug("MongoDB session storage unavailable (%s)", type(exc).__name__)
         _MONGO_COL = None
+        _MONGO_RETRY_AFTER = _time.monotonic() + 60.0
         return None
 
 

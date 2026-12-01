@@ -19,6 +19,7 @@ from app.rag.mongo_catalog import (
     APPROVED_COLLECTIONS,
     SENSITIVE_EXCLUDED_COLLECTIONS,
     SYSTEM_EXCLUDED_COLLECTIONS,
+    get_effective_approved_collections,
 )
 from app.rag.mongo_serializer import is_sensitive_field
 from app.rag.retriever import ROLE_ACCESS
@@ -245,7 +246,7 @@ def discover_database_schema(
 ) -> DatabaseSchemaResponse:
     """Dynamically discovers accessible collections, indexes, field types, and relationship edges."""
     allowed_levels = set(ROLE_ACCESS.get(role.lower(), []))
-    cache_key = f"{role.lower()}::{collection_filter or ''}"
+    cache_key = f"{settings.mongodb_db_name}::{role.lower()}::{collection_filter or ''}"
     now = time.monotonic()
     if db is None and cache_key in _SCHEMA_CACHE and (now - _SCHEMA_CACHE[cache_key][0]) < _SCHEMA_TTL_SECONDS:
         return _SCHEMA_CACHE[cache_key][1]
@@ -255,16 +256,17 @@ def discover_database_schema(
 
         db = _get_read_db()
 
+    effective_catalog = get_effective_approved_collections(db) if db is not None else dict(APPROVED_COLLECTIONS)
     accessible_edges = [
         e for e in CONFIGURED_RELATIONSHIPS
         if e.required_access_level in allowed_levels
-        and APPROVED_COLLECTIONS.get(e.source) is not None
-        and APPROVED_COLLECTIONS[e.source].access_level in allowed_levels
+        and effective_catalog.get(e.source) is not None
+        and effective_catalog[e.source].access_level in allowed_levels
         and (collection_filter is None or e.source == collection_filter or e.target == collection_filter)
     ]
 
     collections_out: list[DiscoveredCollectionSchema] = []
-    for name, spec in sorted(APPROVED_COLLECTIONS.items()):
+    for name, spec in sorted(effective_catalog.items()):
         if spec.access_level not in allowed_levels:
             continue
         if name in SENSITIVE_EXCLUDED_COLLECTIONS or name in SYSTEM_EXCLUDED_COLLECTIONS:
@@ -275,7 +277,7 @@ def discover_database_schema(
         fields = _collect_sample_fields(sample_docs)
         for f in fields:
             if f.is_reference and f.inferred_target:
-                tgt_spec = APPROVED_COLLECTIONS.get(f.inferred_target)
+                tgt_spec = effective_catalog.get(f.inferred_target)
                 if tgt_spec and tgt_spec.access_level in allowed_levels and not any(
                     e.source == name and e.source_field == f.name and e.target == f.inferred_target
                     for e in accessible_edges

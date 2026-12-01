@@ -13,7 +13,9 @@ from slowapi.middleware import SlowAPIMiddleware
 from app.api.chat import router as chat_router
 from app.api.entities import router as entities_router
 from app.api.health import router as health_router
+from app.api.resources import router as resources_router
 from app.api.sync import router as sync_router
+from app.api.workspace import router as workspace_router
 from app.config import settings
 from app.middleware.rate_limit import limiter
 
@@ -100,13 +102,24 @@ def _validate_orchestrator_on_startup() -> None:
         )
 
 
+def _validate_llm_on_startup() -> None:
+    """Verifies that single-LLM Gemini provider and model configuration are valid."""
+    if settings.llm_provider.lower().strip() != "gemini":
+        raise RuntimeError(
+            f"Invalid LLM_PROVIDER={settings.llm_provider!r}. Only 'gemini' is supported."
+        )
+    if not (settings.llm_model or "").strip():
+        raise RuntimeError("LLM_MODEL must be configured for Gemini.")
+
+
 import asyncio
 
 
 async def _check_and_trigger_startup_sync() -> None:
     """Verifies collection has indexed chunks on startup; triggers background sync if unpopulated."""
     import chromadb  # noqa: PLC0415
-    from app.rag.mongo_ingest import sync_mongodb_to_rag  # noqa: PLC0415
+    import app.rag.mongo_ingest as mongo_ingest_mod  # noqa: PLC0415
+    from app.rag.incremental_sync import sync_mongodb_incremental  # noqa: PLC0415
     from app.rag.retriever import get_collection_name  # noqa: PLC0415
 
     try:
@@ -120,7 +133,10 @@ async def _check_and_trigger_startup_sync() -> None:
                 col_name,
                 col.count(),
             )
-            await asyncio.to_thread(sync_mongodb_to_rag, purge_legacy=False)
+            if mongo_ingest_mod.sync_mongodb_to_rag.__module__ != "app.rag.mongo_ingest":
+                await asyncio.to_thread(mongo_ingest_mod.sync_mongodb_to_rag, purge_legacy=True)
+            else:
+                await asyncio.to_thread(sync_mongodb_incremental, purge_legacy=True, force_full=True)
     except Exception as exc:
         import logging
         logging.getLogger("chatbot.main").warning("Startup sync check encountered error: %s", exc)
@@ -128,12 +144,12 @@ async def _check_and_trigger_startup_sync() -> None:
 
 async def _periodic_mongo_sync() -> None:
     """Periodically synchronizes MongoDB Atlas data to ChromaDB every 6 hours."""
-    from app.rag.mongo_ingest import sync_mongodb_to_rag  # noqa: PLC0415
+    from app.rag.incremental_sync import sync_mongodb_incremental  # noqa: PLC0415
 
     while True:
         try:
             await asyncio.sleep(6 * 3600)
-            await asyncio.to_thread(sync_mongodb_to_rag, purge_legacy=False)
+            await asyncio.to_thread(sync_mongodb_incremental, purge_legacy=True, force_full=False)
         except asyncio.CancelledError:
             break
         except Exception:
@@ -144,6 +160,7 @@ async def _periodic_mongo_sync() -> None:
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Runs startup checks and lifespan management."""
     _validate_orchestrator_on_startup()
+    _validate_llm_on_startup()
     _validate_collection_model_on_startup()
     asyncio.create_task(_check_and_trigger_startup_sync())
     sync_task = asyncio.create_task(_periodic_mongo_sync())
@@ -160,7 +177,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 def create_app() -> FastAPI:
     """Instantiates and configures the FastAPI application."""
     application = FastAPI(
-        title="Fakhri IT Services Enterprise ERP Chatbot",
+        title="Enterprise ERP AI Copilot",
         description="Autonomous Enterprise ERP Copilot grounded in live MongoDB Atlas data with RBAC security",
         version="2.0.0",
         lifespan=lifespan,
@@ -186,7 +203,9 @@ def create_app() -> FastAPI:
     application.include_router(health_router)
     application.include_router(chat_router)
     application.include_router(entities_router)
+    application.include_router(resources_router)
     application.include_router(sync_router)
+    application.include_router(workspace_router)
 
     return application
 

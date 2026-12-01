@@ -101,30 +101,41 @@ def get_entity_records_batch(
     entity_type: str | None = Query(default=None),
     offset: int = Query(default=0, ge=0),
     cursor: str | None = Query(default=None),
-    batch_size: int = Query(default=25, ge=1, le=100),
+    batch_size: int = Query(default=20, ge=1, le=100),
+    page: int | None = Query(default=None, ge=1, le=10000, description="Optional 1-based page number"),
+    limit: int | None = Query(default=None, ge=1, le=100, description="Optional page size alias for batch_size"),
     q: str | None = Query(default=None, max_length=100, description="Optional record text filter"),
+    sort_by: str | None = Query(default=None, max_length=64, description="Optional sort field"),
+    sort_dir: Literal["asc", "desc"] = Query(default="desc", description="Sort direction"),
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> BatchPageResponse:
     """Retrieves next paginated batch of related records for an entity relationship."""
     _ensure_staff_access(current_user)
-    page = get_next_batch(
-        identifier=identifier,
-        relation_name=relation_name,
-        role=current_user.role,
-        cursor=cursor,
-        offset=offset,
-        batch_size=batch_size,
-        search_filter=q,
-        entity_type=entity_type,
-        client_id=current_user.client_id,
-        company_id=current_user.company_id,
-    )
-    if page is None:
+    try:
+        batch = get_next_batch(
+            identifier=identifier,
+            relation_name=relation_name,
+            role=current_user.role,
+            cursor=cursor,
+            offset=offset,
+            batch_size=batch_size,
+            page=page,
+            limit=limit,
+            search_filter=q,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            entity_type=entity_type,
+            client_id=current_user.client_id,
+            company_id=current_user.company_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if batch is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Entity or accessible relationship mapping not found.",
         )
-    return page
+    return batch
 
 
 @router.get("/export")

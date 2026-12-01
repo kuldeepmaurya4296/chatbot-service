@@ -121,9 +121,116 @@ SYSTEM_EXCLUDED_COLLECTIONS: frozenset[str] = frozenset({
 })
 
 
+# ── Sensitive name keywords blocked automatically for dynamic DB discovery ───
+_SENSITIVE_NAME_PATTERNS: tuple[str, ...] = (
+    "password", "secret", "token", "credential", "salary", "payroll",
+    "bank", "ledger", "payment", "otp", "sso", "private",
+)
+_SYSTEM_NAME_PATTERNS: tuple[str, ...] = (
+    "migration", "cron", "ratelimit", "webhook", "session", "chatmessage",
+    "chatroom", "activitylog", "emaillog", "notification", ".chunks", ".files",
+)
+_DYNAMIC_DEPT_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("invoice", "finance"), ("billing", "finance"), ("tax", "finance"), ("hsn", "finance"),
+    ("lead", "sales"), ("client", "sales"), ("contract", "sales"), ("coupon", "sales"),
+    ("pricing", "sales"), ("subscription", "sales"), ("customer", "sales"), ("order", "sales"),
+    ("user", "hr"), ("employee", "hr"), ("staff", "hr"), ("leave", "hr"),
+    ("attendance", "hr"), ("job", "hr"), ("recruit", "hr"),
+    ("kpi", "operations"), ("task", "operations"), ("ticket", "support"), ("project", "operations"),
+    ("approval", "operations"), ("team", "operations"), ("department", "operations"), ("setting", "operations"),
+)
+_TITLE_CANDIDATES: tuple[str, ...] = (
+    "name", "title", "code", "slug", "label", "subject", "question",
+    "invoiceNumber", "contractNumber", "targetCode", "taskId", "fullName", "key",
+)
+
+
 def is_system_snapshot(name: str) -> bool:
     """Checks whether a collection name matches automated migration or snapshot patterns."""
     return "_snapshot" in name or name.startswith("system.")
+
+
+def _infer_dynamic_title_field(db: Database[dict[str, Any]], col_name: str) -> str:
+    """Infers the primary human-readable title field from up to 5 sample documents."""
+    try:
+        cur = db[col_name].find({})
+        if hasattr(cur, "max_time_ms"):
+            cur = cur.max_time_ms(1500)
+        keys: set[str] = set()
+        first_doc: dict[str, Any] | None = None
+        for idx, doc in enumerate(cur):
+            if idx >= 5:
+                break
+            if isinstance(doc, dict):
+                if first_doc is None:
+                    first_doc = doc
+                keys.update(doc.keys())
+        for cand in _TITLE_CANDIDATES:
+            if cand in keys:
+                return cand
+        if first_doc:
+            for k in sorted(keys):
+                if k != "_id" and isinstance(first_doc.get(k), str):
+                    return k
+    except Exception:
+        pass
+    return "title"
+
+
+def classify_collection_spec(col_name: str, db: Database[dict[str, Any]] | None = None) -> CollectionSpec | None:
+    """Returns existing or dynamically inferred CollectionSpec with RBAC rules, blocking sensitive tables."""
+    if col_name in APPROVED_COLLECTIONS:
+        return APPROVED_COLLECTIONS[col_name]
+    low = col_name.lower()
+    if (
+        is_system_snapshot(col_name)
+        or col_name in SENSITIVE_EXCLUDED_COLLECTIONS
+        or col_name in SYSTEM_EXCLUDED_COLLECTIONS
+        or any(p in low for p in _SENSITIVE_NAME_PATTERNS)
+        or any(p in low for p in _SYSTEM_NAME_PATTERNS)
+    ):
+        return None
+
+    dept = "general"
+    for kw, d in _DYNAMIC_DEPT_KEYWORDS:
+        if kw in low:
+            dept = d
+            break
+
+    if any(k in low for k in ("invoice", "billing", "finance", "tax")):
+        access_level = "finance"
+    elif any(k in low for k in ("leave", "jobapplication", "recruit", "appraisal")):
+        access_level = "hr"
+    elif any(k in low for k in ("approval", "kpi", "setting", "capacity", "report")):
+        access_level = "operations"
+    elif any(k in low for k in ("faq", "blog", "webpage", "testimonial", "pricing", "announcement")):
+        access_level = "all"
+    else:
+        access_level = "employee"
+
+    title_field = _infer_dynamic_title_field(db, col_name) if db is not None else "title"
+    return CollectionSpec(col_name, dept, access_level, title_field=title_field)
+
+
+def get_effective_approved_collections(db: Database[dict[str, Any]] | None = None) -> dict[str, CollectionSpec]:
+    """Returns approved specs plus dynamically classified non-sensitive collections found in active DB."""
+    if db is None:
+        return dict(APPROVED_COLLECTIONS)
+    try:
+        present = set(db.list_collection_names())
+    except Exception:
+        return dict(APPROVED_COLLECTIONS)
+
+    effective: dict[str, CollectionSpec] = {
+        name: spec for name, spec in APPROVED_COLLECTIONS.items() if name in present
+    }
+    for name in sorted(present):
+        if name in effective:
+            continue
+        inferred = classify_collection_spec(name, db=db)
+        if inferred is not None:
+            effective[name] = inferred
+    return effective or dict(APPROVED_COLLECTIONS)
 
 
 def audit_mongo_collections(db: Database[dict[str, Any]]) -> dict[str, list[str]]:
@@ -135,9 +242,10 @@ def audit_mongo_collections(db: Database[dict[str, Any]]) -> dict[str, list[str]
     unreviewed: list[str] = []
 
     for name in sorted(all_names):
-        if is_system_snapshot(name) or name in SYSTEM_EXCLUDED_COLLECTIONS:
+        low = name.lower()
+        if is_system_snapshot(name) or name in SYSTEM_EXCLUDED_COLLECTIONS or any(p in low for p in _SYSTEM_NAME_PATTERNS):
             system.append(name)
-        elif name in SENSITIVE_EXCLUDED_COLLECTIONS:
+        elif name in SENSITIVE_EXCLUDED_COLLECTIONS or any(p in low for p in _SENSITIVE_NAME_PATTERNS):
             sensitive.append(name)
         elif name in APPROVED_COLLECTIONS:
             approved.append(name)

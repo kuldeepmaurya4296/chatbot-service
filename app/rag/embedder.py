@@ -86,21 +86,39 @@ class MultilingualE5EmbeddingFunction(EmbeddingFunction[Documents]):
         )
         self._input_names = [i.name for i in self._session.get_inputs()]
 
-    def _embed(self, texts: list[str], prefix: str) -> Embeddings:
-        """Encodes texts with the specified prefix, runs ONNX inference, and returns L2 vectors."""
-        processed = [f"{prefix}{_strip_e5_prefix(t)}" for t in texts]
-        encoded = self._tokenizer.encode_batch(processed)
-        input_ids = np.array([e.ids for e in encoded], dtype=np.int64)
-        attention_mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
-
+    def _run_onnx_batch(self, input_ids: np.ndarray, attention_mask: np.ndarray) -> np.ndarray:
+        """Runs a single padded numpy batch through ONNX and returns L2-normalized vectors."""
         feed_dict = {"input_ids": input_ids, "attention_mask": attention_mask}
         if "token_type_ids" in self._input_names:
             feed_dict["token_type_ids"] = np.zeros_like(input_ids, dtype=np.int64)
-
         outputs = self._session.run(None, feed_dict)
         pooled = _mean_pooling(outputs[0], attention_mask)
-        normalized = _l2_normalize(pooled)
-        return [np.array(v, dtype=np.float32) for v in normalized]
+        return _l2_normalize(pooled)
+
+    def _embed(self, texts: list[str], prefix: str, sub_batch_size: int = 16) -> Embeddings:
+        """Encodes texts using length-sorted micro-batches to minimize ONNX padding overhead."""
+        if not texts:
+            return []
+        processed = [f"{prefix}{_strip_e5_prefix(t)}" for t in texts]
+        encoded = self._tokenizer.encode_batch(processed)
+        if len(encoded) <= sub_batch_size:
+            input_ids = np.array([e.ids for e in encoded], dtype=np.int64)
+            attention_mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)
+            normalized = self._run_onnx_batch(input_ids, attention_mask)
+            return [np.array(v, dtype=np.float32) for v in normalized]
+
+        lengths = [max(1, sum(e.attention_mask)) for e in encoded]
+        order = sorted(range(len(encoded)), key=lambda i: lengths[i])
+        results: list[np.ndarray] = [np.empty(0, dtype=np.float32)] * len(encoded)
+        for start in range(0, len(order), sub_batch_size):
+            batch_idx = order[start : start + sub_batch_size]
+            max_len = min(512, max(lengths[i] for i in batch_idx))
+            input_ids = np.array([encoded[i].ids[:max_len] for i in batch_idx], dtype=np.int64)
+            attention_mask = np.array([encoded[i].attention_mask[:max_len] for i in batch_idx], dtype=np.int64)
+            normalized = self._run_onnx_batch(input_ids, attention_mask)
+            for orig_idx, vec in zip(batch_idx, normalized):
+                results[orig_idx] = np.array(vec, dtype=np.float32)
+        return results
 
     def name(self) -> str:
         """Returns the model identifier for ChromaDB metadata compatibility."""

@@ -22,6 +22,8 @@ export interface UIMessage {
   content: string;
   sources?: string[];
   isStreaming?: boolean;
+  truncated?: boolean;
+  continuationAvailable?: boolean;
   error?: string;
   feedback?: "up" | "down";
   timestamp?: string;
@@ -50,12 +52,17 @@ export interface ChatWidgetProps {
   onPendingPromptConsumed?: () => void;
   onPersistFeedback?: (messageId: string, type: "up" | "down" | null) => Promise<void> | void;
   isTemporary?: boolean;
+  brandName?: string;
+  brandMonogram?: string;
+  companyName?: string;
 }
 
 export interface SSETokenEvent {
   token?: string;
   done?: boolean;
   sources?: string[];
+  truncated?: boolean;
+  continuation_available?: boolean;
   session_id?: string;
   temporary?: boolean;
   error?: boolean;

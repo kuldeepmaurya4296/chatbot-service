@@ -16,7 +16,7 @@ _logger = logging.getLogger("chatbot.rag.entity_resolver")
 
 _CODE_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     ("tasks", "taskId", re.compile(r"\b(TSK-\d+)\b", re.IGNORECASE)),
-    ("invoices", "invoiceNumber", re.compile(r"\b(FISIPL[A-Z0-9]{4,})\b", re.IGNORECASE)),
+    ("invoices", "invoiceNumber", re.compile(r"\b([A-Z]{4,8}\d{4,}[A-Z0-9]*|[A-Z]{2,8}\d{2}-\d{2}-\d+)\b", re.IGNORECASE)),
     ("leads", "leadCode", re.compile(r"\b(LEAD-\d+)\b", re.IGNORECASE)),
     ("supporttickets", "ticketCode", re.compile(r"\b(TCK-\d{4}-\d+)\b", re.IGNORECASE)),
     ("users", "employeeId", re.compile(r"\b(EMP-\d+)\b", re.IGNORECASE)),
@@ -37,9 +37,13 @@ _SEARCH_STOPWORDS: frozenset[str] = frozenset({
 
 
 def _can_read(col_name: str, role: str) -> bool:
-    """Checks approved collection governance and caller role access."""
-    spec = APPROVED_COLLECTIONS.get(col_name)
-    return spec is not None and spec.access_level in ROLE_ACCESS.get(role.lower(), [])
+    """Checks approved or auto-classified collection governance and caller role access."""
+    from app.rag.mongo_catalog import SENSITIVE_EXCLUDED_COLLECTIONS, classify_collection_spec  # noqa: PLC0415
+
+    if col_name in SENSITIVE_EXCLUDED_COLLECTIONS:
+        return False
+    spec = APPROVED_COLLECTIONS.get(col_name) or classify_collection_spec(col_name)
+    return spec.access_level in ROLE_ACCESS.get(role.lower(), [])
 
 
 def _clean_search_phrase(query: str) -> str:
@@ -115,6 +119,39 @@ def _search_codes_and_contacts(
                 else:
                     label_map = {"tasks": "Task", "invoices": "Invoice", "leads": "Lead", "supporttickets": "SupportTicket", "teams": "Team"}
                     results.append(EntityIdentity(id=str(doc["_id"]), name=str(doc.get("title") or doc.get("subject") or doc.get("name") or doc.get(field)), type=label_map[col], collection=col, code=str(doc.get(field)), matched_on=field))
+    try:
+        from app.rag.db_brain import get_cached_brain  # noqa: PLC0415
+
+        brain = get_cached_brain(getattr(db, "name", None))
+    except Exception:
+        brain = None
+    if brain is not None and brain.code_prefixes:
+        seen_cols = {r.collection for r in results}
+        for pfx, col_val in brain.code_prefixes.items():
+            m_dyn = re.search(rf"\b({re.escape(pfx)}[A-Z0-9-]+)\b", phrase, re.IGNORECASE)
+            if not m_dyn:
+                continue
+            code = m_dyn.group(1)
+            col = str(col_val)
+            if col in seen_cols or not _can_read(col, role):
+                continue
+            summary = brain.collections.get(col)
+            code_fields = (
+                [f for f in summary.fields if f != "_id" and re.search(r"(?:code|number|id|key|slug)$", f, re.IGNORECASE)]
+                if summary
+                else []
+            ) or ["code", "id"]
+            or_filt = [{f: {"$regex": f"^{re.escape(code)}$", "$options": "i"}} for f in code_fields[:8]]
+            filt = or_filt[0] if len(or_filt) == 1 else {"$or": or_filt}
+            for doc in _find_docs(db, col, filt, 5, role, client_id, company_id):
+                matched_f = next(
+                    (f for f in code_fields if str(doc.get(f, "")).strip().lower() == code.lower()),
+                    code_fields[0],
+                )
+                if col == "users":
+                    results.append(_to_user_identity(doc, matched_f))
+                else:
+                    results.append(EntityIdentity(id=str(doc["_id"]), name=str(doc.get("title") or doc.get("subject") or doc.get("name") or doc.get(matched_f) or code), type=col.rstrip("s").capitalize(), collection=col, code=str(doc.get(matched_f) or code), matched_on=matched_f))
     em = _EMAIL_RE.search(phrase)
     if em and _can_read("users", role):
         for doc in _find_docs(db, "users", {"email": {"$regex": f"^{re.escape(em.group(1))}$", "$options": "i"}}, 5, role, client_id, company_id):

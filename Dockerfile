@@ -26,8 +26,7 @@ COPY data/ ./data/
 COPY scripts/ ./scripts/
 COPY models/ ./models/
 
-# Ingest dummy documents into ChromaDB so vector store is ready
-RUN python -m app.rag.ingest
+# Vector store is populated directly from MongoDB via startup sync or /sync/mongo
 
 # Transfer file ownership to unprivileged user
 RUN chown -R appuser:appgroup /app

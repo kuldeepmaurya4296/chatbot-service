@@ -48,7 +48,7 @@ def test_chat_langgraph_mode_streams_sse(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "text/event-stream" in resp.headers["content-type"]
     text, sources = _parse_sse_response(resp.text)
     assert len(text) > 0
-    assert "employee_handbook.md" in sources
+    assert "mongo:companies" in sources
 
 
 def test_chat_langgraph_unauthorized_rejected_before_graph(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2,6 +2,13 @@
  * Client service for RBAC-enforced Dynamic Entity Explorer, schema, pagination, and CSV/JSON export.
  */
 
+import {
+  DEFAULT_PAGE_SIZE,
+  type PaginatedQueryParams,
+  type PaginatedResponse,
+  type PaginationMeta,
+} from "./paginationController.ts";
+
 export interface EntityIdentityItem {
   id: string;
   name: string;
@@ -70,6 +77,23 @@ export interface BatchPagePayload {
   batch_label: string;
   complete: boolean;
   records: Array<Record<string, unknown>>;
+  pagination?: PaginationMeta | null;
+}
+
+function buildApiUrl(
+  apiUrl: string,
+  fullPath: string,
+  params: Record<string, string | number | boolean | undefined | null>
+): string {
+  const base = apiUrl.replace(/\/$/, "");
+  const sp = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && String(v).trim() !== "") {
+      sp.set(k, String(v));
+    }
+  }
+  const qs = sp.toString();
+  return qs ? `${base}${fullPath}?${qs}` : `${base}${fullPath}`;
 }
 
 /**
@@ -80,14 +104,7 @@ export function buildEntityEndpointUrl(
   path: string,
   params: Record<string, string | number | boolean | undefined | null>
 ): string {
-  const base = apiUrl.replace(/\/$/, "");
-  const sp = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null && String(v).trim() !== "") {
-      sp.set(k, String(v));
-    }
-  }
-  return `${base}/entities${path}?${sp.toString()}`;
+  return buildApiUrl(apiUrl, `/entities${path}`, params);
 }
 
 async function fetchEntityJson<T>(url: string, authToken: string): Promise<T> {
@@ -135,13 +152,23 @@ export async function getEntityDetails(
   return fetchEntityJson<EntityDetailsPayload>(url, authToken);
 }
 
-/** Loads a specific paginated batch for an entity relationship with optional filter text. */
+/** Loads a specific paginated batch for an entity relationship with optional search and sorting. */
 export async function getEntityRecordsBatch(
   apiUrl: string,
   authToken: string,
   identifier: string,
   relationName: string,
-  options: { offset?: number; cursor?: string | null; batchSize?: number; q?: string; entityType?: string } = {}
+  options: {
+    offset?: number;
+    cursor?: string | null;
+    batchSize?: number;
+    page?: number;
+    limit?: number;
+    q?: string;
+    sortBy?: string;
+    sortDir?: "asc" | "desc";
+    entityType?: string;
+  } = {}
 ): Promise<BatchPagePayload> {
   const url = buildEntityEndpointUrl(apiUrl, "/records", {
     identifier,
@@ -149,10 +176,34 @@ export async function getEntityRecordsBatch(
     entity_type: options.entityType,
     offset: options.offset ?? 0,
     cursor: options.cursor ?? undefined,
-    batch_size: options.batchSize ?? 25,
+    batch_size: options.batchSize ?? DEFAULT_PAGE_SIZE,
+    page: options.page,
+    limit: options.limit,
     q: options.q,
+    sort_by: options.sortBy,
+    sort_dir: options.sortDir,
   });
   return fetchEntityJson<BatchPagePayload>(url, authToken);
+}
+
+/** Fetches server-paginated resource rows (default 20 per batch) from GET /api/resource. */
+export async function fetchPaginatedResource<T = Record<string, unknown>>(
+  apiUrl: string,
+  authToken: string,
+  resource: string,
+  params: Partial<PaginatedQueryParams> = {}
+): Promise<PaginatedResponse<T>> {
+  const url = buildApiUrl(apiUrl, "/api/resource", {
+    resource,
+    page: params.page ?? 1,
+    limit: params.limit ?? DEFAULT_PAGE_SIZE,
+    q: params.q,
+    status: params.status,
+    plan: params.plan,
+    sort_by: params.sortBy,
+    sort_dir: params.sortDir,
+  });
+  return fetchEntityJson<PaginatedResponse<T>>(url, authToken);
 }
 
 /** Downloads complete accessible entity records as CSV or JSON via Blob trigger. */

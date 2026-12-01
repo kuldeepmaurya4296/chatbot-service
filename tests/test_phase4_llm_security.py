@@ -309,3 +309,48 @@ def test_sse_streaming_buffers_unvalidated_output_before_transmission(
     assert not any("super-admin" in t for t in emitted_tokens)
     assert not any("granted" in t for t in emitted_tokens)
 
+
+def test_pagination_footer_reconciles_displayed_rows_permanently() -> None:
+    """Verifies that a 5-row client table claiming '1–18' is deterministically repaired to '1–5'."""
+    from app.rag.security_validator import reconcile_pagination_footer  # noqa: PLC0415
+
+    five_row_answer = (
+        "| # | Client Company / Account Name | Status | Record ID |\n"
+        "|---|---|---|---|\n"
+        "| 1 | Yk seller 01 | Active | 6abac1dde783c51975f2acb8 |\n"
+        "| 2 | AHUJA TRADERS collection | Active | 6abac1dde783c51975f2ab06 |\n"
+        "| 3 | ELECTRO SALES | Active | 6abac1dde783c51975f2aada |\n"
+        "| 4 | Universal Shopping Shop | Active | 6abac1dde783c51975f2ad1c |\n"
+        "| 5 | M/S ARADHYA ENTERPRISES | Active | 6abac1dde783c51975f2aa4c |\n\n"
+        "Dikhaye gaye clients: 1–18 (Kul: 1,443)\n"
+        "Sources: mongo:clientcompanies, mongo:client_subscriptions"
+    )
+    chunks = [
+        RetrievedChunk(
+            text="Total 1,443 clients. Yk seller 01, AHUJA TRADERS, ELECTRO SALES, Universal Shopping, ARADHYA.",
+            source="mongo:client_subscriptions",
+            department="operations",
+            access_level="employee",
+            score=1.0,
+            chunk_index=0,
+        ),
+        RetrievedChunk(
+            text="Yk seller 01",
+            source="mongo:clientcompanies",
+            department="sales",
+            access_level="employee",
+            score=1.0,
+            chunk_index=1,
+        ),
+    ]
+    val = validate_grounded_answer(five_row_answer, chunks, "clients dikhao")
+    assert "Dikhaye gaye clients: 1–5 (Kul: 1,443)" in val.cleaned_answer
+    assert "1–18" not in val.cleaned_answer
+    assert "pagination_range_reconciled" in val.reasons
+
+    # Exact 20-row batch remains unchanged when footer matches 1–20 or 21–40
+    rows_20 = "\n".join(f"| {i} | Client {i} | Active |" for i in range(21, 41))
+    valid_20 = f"| # | Name | Status |\n|---|---|---|\n{rows_20}\n\nDikhaye gaye clients: 21–40 (Kul: 1,443)"
+    assert reconcile_pagination_footer(valid_20) == valid_20
+
+

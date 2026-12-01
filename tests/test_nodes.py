@@ -73,7 +73,7 @@ def test_retrieve_node_missing_role_returns_empty() -> None:
 
 
 def test_employee_never_gets_hr_chunks() -> None:
-    """Verifies that employee query for confidential salary data never returns hr_benefits.md."""
+    """Verifies that employee query for confidential salary data never returns mongo:teammembers."""
     state: ChatState = {
         "status": "authorized",
         "role": "employee",
@@ -81,7 +81,7 @@ def test_employee_never_gets_hr_chunks() -> None:
     }
     result = retrieve_node(state)
     sources = result["sources"]
-    assert "hr_benefits.md" not in sources
+    assert "mongo:teammembers" not in sources
 
 
 def test_hr_gets_both_chunks() -> None:
@@ -93,7 +93,7 @@ def test_hr_gets_both_chunks() -> None:
     }
     result = retrieve_node(state)
     sources = result["sources"]
-    assert "hr_benefits.md" in sources
+    assert "mongo:teammembers" in sources
 
 
 def test_route_after_retrieve_no_chunks_goes_to_no_context() -> None:
@@ -142,9 +142,9 @@ def test_no_context_node_greeting_response() -> None:
 def test_generate_node_streams_tokens() -> None:
     """Verifies generate_node constructs prompt and streams response tokens."""
     dummy_chunk = RetrievedChunk(
-        "Welcome to Acme Corp. Full-time employees have 15 leaves.",
-        "employee_handbook.md",
-        "hr",
+        "Official Company Profile: Fakhri IT Services. Full-time employees receive 39 annual paid leaves.",
+        "mongo:companies",
+        "general",
         "all",
         0.95,
         0,
@@ -214,14 +214,31 @@ def test_full_graph_execution_valid_employee_path() -> None:
     result = execute_graph(initial_state)
     assert result["status"] == "completed"
     assert len(result["sources"]) > 0
-    assert "employee_handbook.md" in result["sources"]
+    assert "mongo:companies" in result["sources"]
     assert len(result["answer_text"]) > 0
+
+
+def _install_fake_genai(monkeypatch: pytest.MonkeyPatch, stream_fn: Any = None, complete_fn: Any = None) -> None:
+    """Installs an isolated google.genai Client stub into sys.modules for unit tests."""
+    import sys
+    import types
+
+    class _FakeClient:
+        def __init__(self, **_kwargs: object) -> None:
+            self.models = types.SimpleNamespace(
+                generate_content_stream=stream_fn or (lambda **_k: []),
+                generate_content=complete_fn or (lambda **_k: types.SimpleNamespace(text="")),
+            )
+
+    fake_genai = types.SimpleNamespace(Client=_FakeClient)
+    fake_google = types.ModuleType("google")
+    fake_google.genai = fake_genai  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
 
 
 def test_stream_gemini_does_not_concatenate_after_mid_stream_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verifies mid-stream Gemini failure aborts instead of concatenating a fallback model response."""
-    import sys
-    import types
     from app.rag import llm  # noqa: PLC0415
 
     class _Chunk:
@@ -248,26 +265,14 @@ def test_stream_gemini_does_not_concatenate_after_mid_stream_error(monkeypatch: 
 
     call_count = {"n": 0}
 
-    class _FakeModel:
-        def __init__(self, **_kwargs: object) -> None:
-            call_count["n"] += 1
+    def _stream(*, model: str, **_kwargs: object):
+        del model
+        call_count["n"] += 1
+        return _FakeStreamWithMetaEnd() if call_count["n"] == 1 else _FakeBrokenMidStream()
 
-        def start_chat(self, **_kwargs: object):
-            idx = call_count["n"]
-            return types.SimpleNamespace(
-                send_message=lambda *_a, **_k: _FakeStreamWithMetaEnd() if idx == 1 else _FakeBrokenMidStream()
-            )
-
-    fake_genai = types.SimpleNamespace(
-        configure=lambda **_k: None,
-        GenerativeModel=_FakeModel,
-    )
-    fake_google = types.ModuleType("google")
-    fake_google.generativeai = fake_genai  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "google", fake_google)
-    monkeypatch.setitem(sys.modules, "google.generativeai", fake_genai)
+    _install_fake_genai(monkeypatch, stream_fn=_stream)
     monkeypatch.setattr(llm.settings, "gemini_api_key", "test-key")
-    monkeypatch.setattr(llm.settings, "llm_model", "gemini-flash-lite-latest")
+    monkeypatch.setattr(llm.settings, "llm_model", "gemini-3.5-flash")
 
     # 1. Trailing metadata chunk raising ValueError completes without restarting fallback model
     out = "".join(llm._stream_gemini([{"role": "user", "content": "hi"}]))
@@ -275,7 +280,7 @@ def test_stream_gemini_does_not_concatenate_after_mid_stream_error(monkeypatch: 
     assert call_count["n"] == 1
 
     # 2. Broken mid-stream raises cleanly without invoking second fallback model
-    call_count["n"] = 1  # Next call uses idx=2 broken stream
+    call_count["n"] = 1
     with pytest.raises(RuntimeError, match="mid-stream disconnect"):
         list(llm._stream_gemini([{"role": "user", "content": "hi"}]))
     assert call_count["n"] == 2
@@ -304,89 +309,64 @@ def test_attempt_generation_discards_partial_output_on_retry(monkeypatch: pytest
     assert "EMP-1" not in val_res.cleaned_answer
 
 
-def test_retry_switches_to_fallback_model_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verifies mid-stream failure retry triggers skip_primary=True and skips failing primary model."""
-    import sys
-    import types
+def test_retry_stays_on_single_gemini_model_for_transient_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifies transient errors retry strictly on the same Gemini model without switching to fallback models."""
     from app.orchestration import nodes  # noqa: PLC0415
     from app.rag import llm  # noqa: PLC0415
 
     seen_models: list[str] = []
+    attempts = {"n": 0}
 
     class _Chunk:
         def __init__(self, text: str) -> None:
             self.text = text
 
-    class _FakeModel:
-        def __init__(self, model_name: str, **_kwargs: object) -> None:
-            seen_models.append(model_name)
-            self._name = model_name
+    def _stream(*, model: str, **_kwargs: object):
+        seen_models.append(model)
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise TimeoutError("transient timeout")
+        yield _Chunk("Full clean same-model response")
 
-        def start_chat(self, **_kwargs: object):
-            def _send(*_a: object, **_k: object):
-                if self._name == "gemini-3.5-flash":
-                    yield _Chunk("Partial row 13")
-                    raise RuntimeError("primary stream cut")
-                yield _Chunk("Full clean fallback response")
-
-            return types.SimpleNamespace(send_message=_send)
-
-    fake_genai = types.SimpleNamespace(
-        configure=lambda **_k: None,
-        GenerativeModel=_FakeModel,
-    )
-    fake_google = types.ModuleType("google")
-    fake_google.generativeai = fake_genai  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "google", fake_google)
-    monkeypatch.setitem(sys.modules, "google.generativeai", fake_genai)
+    _install_fake_genai(monkeypatch, stream_fn=_stream)
+    monkeypatch.setattr(llm.time, "sleep", lambda _s: None)
     monkeypatch.setattr(llm.settings, "llm_provider", "gemini")
     monkeypatch.setattr(llm.settings, "gemini_api_key", "test-key")
     monkeypatch.setattr(llm.settings, "llm_model", "gemini-3.5-flash")
     monkeypatch.setattr(nodes, "stream_llm", llm.stream_llm)
 
     answer = nodes._generate_raw_answer([{"role": "user", "content": "list staff"}])
-    assert answer == "Full clean fallback response"
-    assert seen_models == ["gemini-3.5-flash", "gemini-3-flash-preview"]
+    assert answer == "Full clean same-model response"
+    assert seen_models == ["gemini-3.5-flash", "gemini-3.5-flash"]
 
 
-def test_truncated_table_or_abnormal_finish_reason_triggers_clean_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verifies mid-row table cutoffs (like row 40 '**') and finish_reason=MAX_TOKENS trigger clean fallback."""
-    import sys
+def test_gemini_failure_and_truncation_behavior_without_mock_or_model_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifies persistent failures raise controlled LLMProviderError without mock, and MAX_TOKENS keeps output."""
     import types
     from app.orchestration import nodes  # noqa: PLC0415
     from app.rag import llm  # noqa: PLC0415
 
     assert nodes._is_truncated_response("| # | Name |\n|---|---|\n| 40 | **") is True
     assert nodes._is_truncated_response("| # | Name |\n|---|---|\n| 40 | **Zenab Husain** |") is False
-    assert llm._is_abnormal_gemini_finish(2) is True
-    assert llm._is_abnormal_gemini_finish(1) is False
+    assert llm._is_safety_or_blocked_finish(3) is True
+    assert llm._is_safety_or_blocked_finish("SAFETY") is True
+    assert llm._is_safety_or_blocked_finish(2) is False
+    assert llm._is_max_tokens_finish("MAX_TOKENS") is True
+    assert llm._is_max_tokens_finish(2) is True
+    assert llm._is_max_tokens_finish(1) is False
 
     seen_models: list[str] = []
 
     class _FinChunk:
-        def __init__(self, text: str, finish_reason: int | None = None) -> None:
+        def __init__(self, text: str, finish_reason: str | None = None) -> None:
             self.text = text
             self.candidates = [types.SimpleNamespace(finish_reason=finish_reason)] if finish_reason is not None else []
 
-    class _FakeModel:
-        def __init__(self, model_name: str, **_kwargs: object) -> None:
-            seen_models.append(model_name)
-            self._name = model_name
+    def _trunc_stream(*, model: str, **_kwargs: object):
+        seen_models.append(model)
+        yield _FinChunk("| # | Name |\n|---|---|\n| 40 | **Zenab Husain** |", finish_reason="MAX_TOKENS")
 
-        def start_chat(self, **_kwargs: object):
-            def _send(*_a: object, **_k: object):
-                if self._name == "gemini-3.5-flash":
-                    yield _FinChunk("| # | Name |\n|---|---|\n| 40 | **", finish_reason=2)
-                else:
-                    yield _FinChunk("| # | Name |\n|---|---|\n| 40 | **Zenab Husain** |", finish_reason=1)
-
-            return types.SimpleNamespace(send_message=_send)
-
-    fake_genai = types.SimpleNamespace(configure=lambda **_k: None, GenerativeModel=_FakeModel)
-    fake_google = types.ModuleType("google")
-    fake_google.generativeai = fake_genai  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "google", fake_google)
-    monkeypatch.setitem(sys.modules, "google.generativeai", fake_genai)
+    _install_fake_genai(monkeypatch, stream_fn=_trunc_stream)
     monkeypatch.setattr(llm.settings, "llm_provider", "gemini")
     monkeypatch.setattr(llm.settings, "gemini_api_key", "test-key")
     monkeypatch.setattr(llm.settings, "llm_model", "gemini-3.5-flash")
@@ -394,7 +374,208 @@ def test_truncated_table_or_abnormal_finish_reason_triggers_clean_fallback(monke
 
     answer = nodes._generate_raw_answer([{"role": "user", "content": "all 40 employees"}])
     assert "| 40 | **Zenab Husain** |" in answer
-    assert seen_models == ["gemini-3.5-flash", "gemini-3-flash-preview"]
+    assert seen_models == ["gemini-3.5-flash"]
+    assert llm.get_last_stream_meta()["truncated"] is True
+
+    # Persistent failure in development must raise LLMProviderError (never mock output, never switch model)
+    seen_fail_models: list[str] = []
+
+    def _fail_stream(*, model: str, **_kwargs: object):
+        seen_fail_models.append(model)
+        raise TimeoutError("Gemini upstream unavailable")
+
+    _install_fake_genai(monkeypatch, stream_fn=_fail_stream)
+    monkeypatch.setattr(llm.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(llm.settings, "app_env", "development")
+
+    with pytest.raises(llm.LLMProviderError):
+        nodes._generate_raw_answer([{"role": "user", "content": "list staff"}])
+    assert set(seen_fail_models) == {"gemini-3.5-flash"}
 
 
+def test_gemini_429_daily_quota_vs_temp_rate_limit_vs_bad_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifies daily 429 fails fast with 0 retries, temp 429 respects Retry-After, and 400 stays distinct."""
+    import types
+    from app.rag import llm  # noqa: PLC0415
+
+    monkeypatch.setattr(llm.settings, "llm_provider", "gemini")
+    monkeypatch.setattr(llm.settings, "llm_model", "gemini-3.5-flash")
+    monkeypatch.setattr(llm.settings, "gemini_api_key", "AIza-test-key")
+
+    class _APIError(Exception):
+        def __init__(self, message: str, code: int, status: str, retry_after: str | None = None) -> None:
+            super().__init__(message)
+            self.code = code
+            self.status = status
+            self.response = types.SimpleNamespace(
+                status_code=code,
+                headers={"Retry-After": retry_after} if retry_after else {},
+            )
+
+    # 1. Daily Free Tier quota exhaustion -> 1 attempt only, ZERO sleeps, no model switch
+    daily_attempts: list[str] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm.time, "sleep", lambda s: sleeps.append(s))
+
+    def _daily_429(*, model: str, **_kwargs: object):
+        daily_attempts.append(model)
+        raise _APIError(
+            "429 RESOURCE_EXHAUSTED: Quota exceeded for metric: generate_content_free_tier_requests, limit: 20 per day.",
+            code=429,
+            status="RESOURCE_EXHAUSTED",
+        )
+
+    _install_fake_genai(monkeypatch, stream_fn=_daily_429)
+    with pytest.raises(llm.LLMProviderError, match="daily request quota exhausted"):
+        list(llm.stream_llm([{"role": "user", "content": "hi"}]))
+    assert daily_attempts == ["gemini-3.5-flash"]
+    assert sleeps == []
+
+    # 2. HTTP 400 BadRequest -> fail fast, ZERO retries, distinct error message
+    bad_attempts = {"n": 0}
+
+    def _bad_req(*, model: str, **_kwargs: object):
+        del model
+        bad_attempts["n"] += 1
+        raise _APIError("400 INVALID_ARGUMENT: invalid payload", code=400, status="INVALID_ARGUMENT")
+
+    _install_fake_genai(monkeypatch, complete_fn=_bad_req)
+    with pytest.raises(llm.LLMProviderError, match="400 BadRequest"):
+        llm.complete_llm([{"role": "user", "content": "rewrite"}])
+    assert bad_attempts["n"] == 1
+    assert sleeps == []
+
+    # 3. Temporary RPM rate-limit 429 with Retry-After -> retries on same model and succeeds
+    rpm_models: list[str] = []
+
+    def _rpm_429_then_ok(*, model: str, **_kwargs: object):
+        rpm_models.append(model)
+        if len(rpm_models) == 1:
+            raise _APIError("429 RESOURCE_EXHAUSTED: Requests per minute exceeded, please check your plan and billing details.", code=429, status="RESOURCE_EXHAUSTED", retry_after="1.5")
+        yield types.SimpleNamespace(text="Recovered answer", candidates=[types.SimpleNamespace(finish_reason="STOP")])
+
+    _install_fake_genai(monkeypatch, stream_fn=_rpm_429_then_ok)
+    out = "".join(llm.stream_llm([{"role": "user", "content": "hi"}]))
+    assert out == "Recovered answer"
+    assert rpm_models == ["gemini-3.5-flash", "gemini-3.5-flash"]
+    assert sleeps == [1.5]
+
+    # 4. Safety / prompt block raises controlled LLMProviderError without mock fallback
+    def _safety_stream(*, model: str, **_kwargs: object):
+        del model
+        yield types.SimpleNamespace(text="", prompt_feedback=types.SimpleNamespace(block_reason="SAFETY"), candidates=[])
+
+    _install_fake_genai(monkeypatch, stream_fn=_safety_stream)
+    with pytest.raises(llm.LLMProviderError, match="blocked"):
+        list(llm.stream_llm([{"role": "user", "content": "unsafe"}]))
+
+
+def test_query_rewrite_uses_same_single_gemini_model_and_no_rewrite_model_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies query rewriting uses settings.llm_model without separate rewrite_model config."""
+    import types
+    from app.rag import condense  # noqa: PLC0415
+
+    assert not hasattr(settings, "rewrite_model")
+    seen_models: list[str] = []
+
+    def _complete(*, model: str, **_kwargs: object) -> Any:
+        seen_models.append(model)
+        return types.SimpleNamespace(text="Annual paid leave carry forward policy", candidates=[types.SimpleNamespace(finish_reason="STOP")])
+
+    _install_fake_genai(monkeypatch, complete_fn=_complete)
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setattr(settings, "llm_model", "gemini-3.5-flash")
+    monkeypatch.setattr(settings, "gemini_api_key", "AIza-test-rewrite-key")
+    monkeypatch.setattr(settings, "query_rewrite", True)
+    monkeypatch.setattr(settings, "rewrite_backend", "llm")
+
+    history = [
+        {"role": "user", "content": "How many annual paid leaves do employees get?"},
+        {"role": "assistant", "content": "Employees get 15 earned leaves annually."},
+    ]
+    rewritten = condense.condense_query("Can I carry them forward?", history=history)
+    assert rewritten == "Annual paid leave carry forward policy"
+    assert seen_models == ["gemini-3.5-flash"]
+
+
+def test_chat_endpoint_returns_controlled_sse_error_when_gemini_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies POST /chat returns a controlled SSE error without mock fallback when Gemini fails."""
+    import json
+    from fastapi.testclient import TestClient
+    from app.auth.jwt import create_access_token
+    from app.main import app
+    from app.rag import llm  # noqa: PLC0415
+
+    client = TestClient(app)
+    token = create_access_token(user_id="err_user", role="employee")
+    monkeypatch.setattr(settings, "app_env", "development")
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", "")
+    monkeypatch.setattr("app.rag.condense.get_active_llm_provider", lambda: "gemini")
+    monkeypatch.setattr(
+        "app.orchestration.nodes.retrieve",
+        lambda *_a, **_k: [
+            RetrievedChunk(
+                text="Fakhri IT Services paid leave policy from MongoDB.",
+                source="mongo:leave_policy",
+                department="hr",
+                access_level="employee",
+                score=0.92,
+                chunk_index=0,
+            )
+        ],
+    )
+
+    resp = client.post(
+        "/chat",
+        json={"message": "What is the leave policy?"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    events = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
+    err_ev = next(ev for ev in events if ev.get("error") is True and "code" in ev)
+    assert err_ev["code"] == "LLM_PROVIDER_ERROR"
+    assert "According to company documentation" not in resp.text
+    assert "mock dev mode" not in resp.text
+    assert llm.LLMProviderError.__name__ not in resp.text
+
+
+def test_genai_client_enforces_safe_deadline_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifies google-genai HttpOptions enforces a safe >=30s (30000ms) server deadline floor."""
+    import sys
+    import types
+    from app.rag import llm  # noqa: PLC0415
+
+    captured_opts: list[dict[str, Any]] = []
+
+    class _FakeHttpOptions:
+        def __init__(self, **kwargs: Any) -> None:
+            captured_opts.append(kwargs)
+
+    class _FakeRetryOptions:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+    class _FakeClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+    fake_types = types.SimpleNamespace(
+        HttpOptions=_FakeHttpOptions,
+        HttpRetryOptions=_FakeRetryOptions,
+    )
+    fake_genai = types.SimpleNamespace(Client=_FakeClient, types=fake_types)
+    fake_google = types.ModuleType("google")
+    fake_google.genai = fake_genai  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+
+    llm._build_genai_client(timeout_s=5.0)
+    llm._build_genai_client(timeout_s=45.0)
+    assert captured_opts[0]["timeout"] == 30000
+    assert captured_opts[1]["timeout"] == 45000
 

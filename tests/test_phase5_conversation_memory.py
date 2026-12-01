@@ -128,7 +128,7 @@ def test_client_supplied_history_ignored() -> None:
     sid, _, _ = sm.get_or_create_session("auth_sess_1", user_id="carol", role="employee")
     sm.save_user_message(sid, user_id="carol", content="What is the employee leave policy?")
     sm.save_assistant_message(
-        sid, user_id="carol", content="Employees receive 18 days.", sources=["employee_handbook.md"]
+        sid, user_id="carol", content="Employees receive 39 days.", sources=["mongo:leave_policy"]
     )
 
     token = create_access_token(user_id="carol", role="employee")
@@ -181,8 +181,8 @@ def test_assistant_message_persistence() -> None:
     sm.save_assistant_message(
         sid,
         user_id="eve",
-        content="Expense reports are submitted in the portal [source: travel_policy.md].",
-        sources=["travel_policy.md"],
+        content="Expense reports are submitted within 30 days [source: mongo:companies].",
+        sources=["mongo:companies"],
         metadata={"validation_status": "valid"},
     )
 
@@ -191,7 +191,7 @@ def test_assistant_message_persistence() -> None:
     assert len(doc["messages"]) == 1
     msg = doc["messages"][0]
     assert msg["role"] == "assistant"
-    assert "travel_policy.md" in msg["metadata"]["sources"]
+    assert "mongo:companies" in msg["metadata"]["sources"]
 
 
 # 8. Failed generation does not persist invalid assistant output
@@ -236,8 +236,8 @@ def test_retry_no_duplicate_assistant_messages() -> None:
 
     valid_val = ValidationResult(
         is_valid=True,
-        cleaned_answer="Verified answer after retry [source: employee_handbook.md].",
-        valid_citations=["employee_handbook.md"],
+        cleaned_answer="Verified answer after retry [source: mongo:leave_policy].",
+        valid_citations=["mongo:leave_policy"],
         reasons=[],
         should_retry=False,
     )
@@ -455,16 +455,16 @@ def test_role_based_access_remains_enforced() -> None:
     """Verifies that role-based permissions (employee cannot access HR docs) remain strictly enforced."""
     token = create_access_token(user_id="emp_p5_user", role="employee")
     headers = {"Authorization": f"Bearer {token}"}
-    payload = {"message": "What is the bonus pool percentage for an outstanding rating in hr_benefits.md?"}
+    payload = {"message": "What is the bonus pool percentage for an outstanding rating in mongo:teammembers?"}
 
     resp = client.post("/chat", json=payload, headers=headers)
     assert resp.status_code == 200
     text, sources, _ = _parse_sse(resp.text)
-    assert "hr_benefits.md" not in sources
+    assert "mongo:teammembers" not in sources
 
     # Direct retrieval verification: employee role must never return HR-restricted chunks
     chunks = retrieve("salary bands and bonus pool", role="employee")
-    assert all(c.source != "hr_benefits.md" for c in chunks)
+    assert all(c.source != "mongo:teammembers" for c in chunks)
     assert all(c.access_level != "hr" for c in chunks)
 
 

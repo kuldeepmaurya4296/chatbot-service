@@ -82,7 +82,10 @@ def test_hierarchical_mode_preserves_markdown_tables() -> None:
 
 
 def test_create_chunks_defaults_to_section(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verifies create_chunks respects default section mode when mode parameter is None."""
+    """Verifies create_chunks respects configured section mode when mode parameter is None."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "chunking_mode", "section")
     sample = "# Main\nParagraph content here."
     chunks = create_chunks(sample, mode=None)
     assert len(chunks) == 1

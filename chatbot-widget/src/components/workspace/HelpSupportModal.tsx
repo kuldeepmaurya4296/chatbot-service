@@ -7,12 +7,27 @@ import { XIcon, HelpCircleIcon } from "../ui/Icons";
 import { IconButton } from "../ui/IconButton";
 import { Button } from "../ui/Button";
 
+import type { SupportContactItem } from "../../services/workspaceService";
+
 export interface HelpSupportModalProps {
   isOpen: boolean;
   onClose: () => void;
+  brandName?: string;
+  companyName?: string;
+  supportContacts?: SupportContactItem[];
+  supportEmail?: string;
+  supportPhone?: string;
 }
 
-export const HelpSupportModal: React.FC<HelpSupportModalProps> = ({ isOpen, onClose }) => {
+export const HelpSupportModal: React.FC<HelpSupportModalProps> = ({
+  isOpen,
+  onClose,
+  brandName = "Enterprise AI",
+  companyName = "Enterprise ERP",
+  supportContacts,
+  supportEmail,
+  supportPhone,
+}) => {
   if (!isOpen) return null;
 
   return (
@@ -68,21 +83,25 @@ export const HelpSupportModal: React.FC<HelpSupportModalProps> = ({ isOpen, onCl
           <div className="fkh-modal-section">
             <h4 className="fkh-modal-section-title">Department Inquiries</h4>
             <p className="fkh-modal-text">
-              Fakhri AI provides automated answers grounded in our MongoDB Atlas database. If you require manual escalation:
+              {brandName} provides automated answers grounded directly in your live {companyName} database. If you require manual escalation:
             </p>
             <ul className="fkh-department-list">
-              <li>
-                <strong>HR & Benefits:</strong> Disha Damwani (Head of HR)
-              </li>
-              <li>
-                <strong>Operations & Approvals:</strong> Zainab Husain (Head of Operations)
-              </li>
-              <li>
-                <strong>IT Support & Security:</strong> Ali Asgar (IT Infrastructure)
-              </li>
-              <li>
-                <strong>Executive Leadership:</strong> Abdul Quadir (Founder) & Atul Bangre (Super Admin)
-              </li>
+              {supportContacts && supportContacts.length > 0 ? (
+                supportContacts.map((sc) => (
+                  <li key={`${sc.category}-${sc.contact}`}>
+                    <strong>{sc.category}:</strong> {sc.contact}
+                  </li>
+                ))
+              ) : (
+                <li>
+                  <strong>Workspace Support:</strong> Contact your designated HR, Operations, or Platform Administrator.
+                </li>
+              )}
+              {(supportEmail || supportPhone) && (
+                <li>
+                  <strong>Official Helpdesk:</strong> {[supportEmail, supportPhone].filter(Boolean).join(" • ")}
+                </li>
+              )}
             </ul>
           </div>
 

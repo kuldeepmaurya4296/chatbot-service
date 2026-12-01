@@ -14,6 +14,8 @@ export { AdminSettingsModal } from "./components/workspace/AdminSettingsModal";
 export type { StoredConversation } from "./services/sessionStore";
 export { groupConversationsByDate, searchConversations } from "./services/sessionStore";
 export { STARTER_PROMPTS, getVisiblePrompts, getRoleAccessibleModules } from "./services/promptStarters";
+export { fetchWorkspaceInfo, switchBackendDatabase } from "./services/workspaceService";
+export type { WorkspaceInfo, SwitchDatabaseOutcome } from "./services/workspaceService";
 export type { WorkspaceShellProps, RoleType, PersonaInfo, HealthTelemetry } from "./components/workspace/WorkspaceShell";
 export { Button } from "./components/ui/Button";
 export { IconButton } from "./components/ui/IconButton";

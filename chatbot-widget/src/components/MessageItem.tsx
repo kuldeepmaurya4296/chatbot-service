@@ -3,9 +3,10 @@
  */
 import React, { useState } from "react";
 import { SafeMarkdown } from "./SafeMarkdown";
+import { cleanDisplayMarkdown } from "./markdownHelpers";
 import { UIMessage } from "../types/chat";
 import {
-  FakhriLogoIcon,
+  BrandLogoIcon,
   CopyIcon,
   CheckIcon,
   ThumbsUpIcon,
@@ -16,6 +17,8 @@ import {
 interface MessageItemProps {
   message: UIMessage;
   isLatestAssistant?: boolean;
+  brandName?: string;
+  brandMonogram?: string;
   onFeedback?: (messageId: string, type: "up" | "down") => void;
   onSelectPrompt?: (prompt: string) => void;
   onRetry?: (messageId: string) => void;
@@ -37,9 +40,11 @@ const parsePagination = (content: string) => {
   return { start, end, total, percent };
 };
 
-export const MessageItem: React.FC<MessageItemProps> = ({
+const MessageItemComponent: React.FC<MessageItemProps> = ({
   message,
   isLatestAssistant = false,
+  brandName = "Enterprise AI",
+  brandMonogram = "E",
   onFeedback,
   onSelectPrompt,
   onRetry,
@@ -47,14 +52,17 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 }) => {
   const isUser = message.role === "user";
   const [copied, setCopied] = useState(false);
-  const pagination = !isUser && message.content ? parsePagination(message.content) : null;
+  const hasSourcePills = !isUser && !message.isStreaming && Boolean(message.sources && message.sources.length > 0);
+  const displayContent = !isUser && message.content ? cleanDisplayMarkdown(message.content, hasSourcePills) : (message.content || "");
+  const pagination = !isUser && displayContent ? parsePagination(displayContent) : null;
 
   const handleCopy = async () => {
-    if (!message.content) return;
+    const textToCopy = displayContent || message.content;
+    if (!textToCopy) return;
     let success = false;
     try {
       if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(message.content);
+        await navigator.clipboard.writeText(textToCopy);
         success = true;
       }
     } catch {
@@ -64,7 +72,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     if (!success) {
       try {
         const textarea = document.createElement("textarea");
-        textarea.value = message.content;
+        textarea.value = textToCopy;
         textarea.style.position = "fixed";
         textarea.style.left = "-9999px";
         document.body.appendChild(textarea);
@@ -92,13 +100,13 @@ export const MessageItem: React.FC<MessageItemProps> = ({
       <div className="chat-turn-content">
         {!isUser && (
           <div className="chat-assistant-avatar-badge" aria-hidden="true">
-            <FakhriLogoIcon size={17} />
+            <BrandLogoIcon size={17} letter={brandMonogram} />
           </div>
         )}
 
         <div className="chat-turn-body">
           <div className="chat-turn-header">
-            <span className="chat-turn-author">{isUser ? "You" : "Fakhri AI"}</span>
+            <span className="chat-turn-author">{isUser ? "You" : brandName}</span>
             {message.timestamp && (
               <span className="chat-turn-time">{message.timestamp}</span>
             )}
@@ -118,12 +126,33 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   </div>
                 ) : (
                   <>
-                    <SafeMarkdown content={message.content || ""} />
+                    <SafeMarkdown content={displayContent} />
                     {message.isStreaming && <span className="chat-streaming-cursor" aria-hidden="true" />}
                   </>
                 )}
               </div>
             )}
+
+            {!isUser &&
+              message.continuationAvailable &&
+              isLatestAssistant &&
+              !message.isStreaming &&
+              !message.error && (
+                <div className="chat-continuation-banner" role="status">
+                  <span className="chat-continuation-text">
+                    Response paused at output length limit.
+                  </span>
+                  {onSelectPrompt && (
+                    <button
+                      type="button"
+                      className="chat-continuation-btn"
+                      onClick={() => onSelectPrompt("Continue from where you stopped.")}
+                    >
+                      Continue generating
+                    </button>
+                  )}
+                </div>
+              )}
 
             {pagination && !message.isStreaming && (() => {
               const content = message.content || "";
@@ -338,3 +367,6 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     </div>
   );
 };
+
+export const MessageItem = React.memo(MessageItemComponent);
+MessageItem.displayName = "MessageItem";

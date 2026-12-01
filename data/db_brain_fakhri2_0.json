@@ -1,0 +1,3626 @@
+{
+  "db_name": "fakhri2_0",
+  "collections": {
+    "accounttypes": {
+      "name": "accounttypes",
+      "access_level": "employee",
+      "department": "operations",
+      "count": 4,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "color",
+        "createdAt",
+        "customFields",
+        "description",
+        "icon",
+        "isActive",
+        "name",
+        "order",
+        "salesTags",
+        "slug",
+        "tags",
+        "updatedAt"
+      ],
+      "enums": {},
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "accounttypes",
+        "account types",
+        "account type"
+      ]
+    },
+    "announcements": {
+      "name": "announcements",
+      "access_level": "all",
+      "department": "general",
+      "count": 2,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "createdAt",
+        "endDate",
+        "icon",
+        "isActive",
+        "message",
+        "order",
+        "startDate",
+        "title",
+        "type",
+        "updatedAt"
+      ],
+      "enums": {
+        "type": [
+          "info",
+          "holiday"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "endDate",
+        "startDate",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "announcements",
+        "announcement"
+      ]
+    },
+    "approvalrequests": {
+      "name": "approvalrequests",
+      "access_level": "operations",
+      "department": "operations",
+      "count": 7647,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "action",
+        "checks",
+        "clientName",
+        "createdAt",
+        "decidedAt",
+        "decidedBy",
+        "decisionReason",
+        "decisions",
+        "departmentId",
+        "dueAt",
+        "escalatedAt",
+        "evidence",
+        "link",
+        "minApproverRank",
+        "payload",
+        "placements",
+        "proof",
+        "proofLegacy",
+        "proofRequired",
+        "proofViews",
+        "ref",
+        "ref.id",
+        "ref.model",
+        "ref.sub",
+        "requestedBy",
+        "requestedByName",
+        "requiredApprovals",
+        "scopeId",
+        "scopeType",
+        "selfApprovedBySuperAdmin",
+        "snapshot",
+        "snapshot.after",
+        "snapshot.before",
+        "status",
+        "subjectName"
+      ],
+      "enums": {
+        "type": [
+          "task_completion",
+          "sales_value",
+          "profile_update",
+          "lead_won"
+        ],
+        "status": [
+          "recorded",
+          "approved",
+          "rejected"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "decidedAt",
+        "dueAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "decidedBy": "users",
+        "requestedBy": "users",
+        "subjectUserId": "users",
+        "departmentId": "departments",
+        "teamId": "teams"
+      },
+      "aliases": [
+        "approvalrequests",
+        "approval requests",
+        "approval request"
+      ]
+    },
+    "attendances": {
+      "name": "attendances",
+      "access_level": "employee",
+      "department": "hr",
+      "count": 0,
+      "title_field": "date",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "attendances",
+        "attendance"
+      ]
+    },
+    "blogposts": {
+      "name": "blogposts",
+      "access_level": "all",
+      "department": "marketing",
+      "count": 6,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "author",
+        "author.image",
+        "author.name",
+        "author.role",
+        "category",
+        "content",
+        "createdAt",
+        "excerpt",
+        "publishDate",
+        "readTime",
+        "slug",
+        "status",
+        "tags",
+        "thumbnail",
+        "title",
+        "updatedAt"
+      ],
+      "enums": {
+        "category": [
+          "Listing & Content",
+          "Operations",
+          "Growth",
+          "Account Services"
+        ],
+        "author.role": [
+          "Content Director",
+          "Ops Manager",
+          "Brand Strategist",
+          "Lead Photographer",
+          "PPC Specialist",
+          "Compliance Expert"
+        ],
+        "status": [
+          "published"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "blogposts",
+        "blog posts",
+        "blog post"
+      ]
+    },
+    "campaignintegrations": {
+      "name": "campaignintegrations",
+      "access_level": "employee",
+      "department": "sales",
+      "count": 0,
+      "title_field": "name",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "campaignintegrations",
+        "campaign integrations",
+        "campaign integration"
+      ]
+    },
+    "catalogservices": {
+      "name": "catalogservices",
+      "access_level": "all",
+      "department": "sales",
+      "count": 14,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "category",
+        "createdAt",
+        "hsnCode",
+        "name",
+        "pricing",
+        "pricing.priority",
+        "pricing.standard",
+        "serviceId",
+        "updatedAt"
+      ],
+      "enums": {
+        "category": [
+          "Marketing",
+          "Sales",
+          "Accounts"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "catalogservices",
+        "catalog services",
+        "catalog service"
+      ]
+    },
+    "clientaccounts": {
+      "name": "clientaccounts",
+      "access_level": "employee",
+      "department": "sales",
+      "count": 1581,
+      "title_field": "marketplace",
+      "fields": [
+        "_id",
+        "accountTypeId",
+        "adsManager",
+        "adsManagerId",
+        "amount",
+        "assignedAdminIds",
+        "attribution",
+        "churnCandidateAt",
+        "clientId",
+        "companyId",
+        "createdAt",
+        "departmentId",
+        "departmentIds",
+        "discount",
+        "isActive",
+        "lapseReason",
+        "lapsedAt",
+        "lapsedAtEstimated",
+        "launchDate",
+        "launchDateEstimated",
+        "launchWeek",
+        "leadSource",
+        "lifecycle",
+        "listingManager",
+        "listingManagerId",
+        "manager",
+        "managerId",
+        "marketplace",
+        "pendingSalesTargets",
+        "pendingSalesTargets.requestedAt",
+        "pendingSalesTargets.requestedById",
+        "pendingSalesTargets.requestedByName",
+        "pendingSalesTargets.targets",
+        "plan",
+        "planServices",
+        "pocHistory"
+      ],
+      "enums": {
+        "marketplace": [
+          "Amazon.in",
+          "Flipkart",
+          "Amazon.com",
+          "Flipkart.com",
+          "Amazon.ae, Amazon.in"
+        ],
+        "stage": [
+          "Support Ongoing",
+          "Followup-in-Review",
+          "GMS 1k-5k",
+          "New Lead Assigned",
+          "GMS 5k-10k",
+          "Onboarding",
+          "Ongoing Support",
+          "Work In Progress",
+          "Support On Going"
+        ],
+        "leadSource": [
+          "None"
+        ],
+        "plan": [
+          "Elite",
+          "Free",
+          "Premium",
+          "Basic",
+          "None",
+          "Amazon Kickstart",
+          "amazon-kickstart"
+        ],
+        "supportType": [
+          "Normal",
+          "Same Day",
+          "Free",
+          "Platinum"
+        ],
+        "status": [
+          "active"
+        ]
+      },
+      "date_fields": [
+        "churnCandidateAt",
+        "createdAt",
+        "lapsedAt",
+        "launchDate",
+        "subscriptionEnd",
+        "subscriptionStart",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "clientId": "users",
+        "companyId": "clientcompanies",
+        "accountTypeId": "accounttypes",
+        "managerId": "users",
+        "departmentId": "departments",
+        "salesManagerId": "users",
+        "adsManagerId": "users"
+      },
+      "aliases": [
+        "clientaccounts",
+        "client accounts",
+        "client account"
+      ]
+    },
+    "clientcompanies": {
+      "name": "clientcompanies",
+      "access_level": "employee",
+      "department": "sales",
+      "count": 1559,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "clientId",
+        "country",
+        "createdAt",
+        "gstNo",
+        "isActive",
+        "isPrimary",
+        "name",
+        "updatedAt"
+      ],
+      "enums": {},
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "clientId": "users"
+      },
+      "aliases": [
+        "clientcompanies",
+        "client companies",
+        "client company"
+      ]
+    },
+    "clientsettings": {
+      "name": "clientsettings",
+      "access_level": "operations",
+      "department": "operations",
+      "count": 1,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "adminPermissions",
+        "adminPermissions.canAddNote",
+        "adminPermissions.canCreateTask",
+        "adminPermissions.canDeleteTask",
+        "adminPermissions.canEditClientDetails",
+        "adminPermissions.canEditTask",
+        "adminPermissions.canExportClients",
+        "adminPermissions.canSendMail",
+        "adminPermissions.canSubmitSalesReport",
+        "adminPermissions.canViewInvoices",
+        "backup",
+        "backup.backupStatus",
+        "backup.lastBackupAt",
+        "backup.lastBackupConfirmed",
+        "backup.pendingChangesCount",
+        "createdAt",
+        "migration",
+        "migration.completedAt",
+        "migration.lastBatchAt",
+        "migration.migratedClients",
+        "migration.migratedClientsCount",
+        "migration.status",
+        "migration.totalClients",
+        "salesReportFields",
+        "settingsAccessAdminIds",
+        "singletonKey",
+        "tableVisibility",
+        "tableVisibility.admin",
+        "tableVisibility.superAdmin",
+        "updatedAt"
+      ],
+      "enums": {
+        "migration.status": [
+          "completed"
+        ],
+        "backup.backupStatus": [
+          "none"
+        ]
+      },
+      "date_fields": [
+        "backup.lastBackupAt",
+        "createdAt",
+        "migration.completedAt",
+        "migration.lastBatchAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "clientsettings",
+        "client settings",
+        "client setting"
+      ]
+    },
+    "clientsignoffs": {
+      "name": "clientsignoffs",
+      "access_level": "operations",
+      "department": "operations",
+      "count": 0,
+      "title_field": "title",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "clientsignoffs",
+        "client signoffs",
+        "client signoff"
+      ]
+    },
+    "companies": {
+      "name": "companies",
+      "access_level": "all",
+      "department": "general",
+      "count": 1,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "aboutImage",
+        "badges",
+        "contact",
+        "contact.address",
+        "contact.email",
+        "contact.hours",
+        "contact.phone",
+        "contact.social",
+        "createdAt",
+        "culture",
+        "culture.title",
+        "culture.values",
+        "description",
+        "established",
+        "legalEntityName",
+        "mission",
+        "name",
+        "partners",
+        "stats",
+        "story",
+        "story.content",
+        "story.highlights",
+        "story.title",
+        "tagline",
+        "updatedAt",
+        "vision",
+        "whyChooseUs"
+      ],
+      "enums": {},
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "companies",
+        "company"
+      ]
+    },
+    "contacts": {
+      "name": "contacts",
+      "access_level": "employee",
+      "department": "sales",
+      "count": 71,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "company",
+        "createdAt",
+        "email",
+        "isRead",
+        "message",
+        "name",
+        "phone",
+        "readAt",
+        "service",
+        "status",
+        "updatedAt"
+      ],
+      "enums": {
+        "status": [
+          "unread",
+          "contacted"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "contacts",
+        "contact"
+      ]
+    },
+    "contracts": {
+      "name": "contracts",
+      "access_level": "employee",
+      "department": "sales",
+      "count": 0,
+      "title_field": "contractNumber",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "contracts",
+        "contract"
+      ]
+    },
+    "coupons": {
+      "name": "coupons",
+      "access_level": "employee",
+      "department": "sales",
+      "count": 6,
+      "title_field": "code",
+      "fields": [
+        "_id",
+        "code",
+        "createdAt",
+        "description",
+        "discountAmount",
+        "discountType",
+        "expiryDate",
+        "maxUsage",
+        "minPurchase",
+        "status",
+        "updatedAt",
+        "usedCount"
+      ],
+      "enums": {
+        "discountType": [
+          "percentage",
+          "fixed"
+        ],
+        "status": [
+          "active"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "expiryDate",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "coupons",
+        "coupon"
+      ]
+    },
+    "departments": {
+      "name": "departments",
+      "access_level": "all",
+      "department": "operations",
+      "count": 4,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "allowedPillars",
+        "allowedServices",
+        "archiveReason",
+        "archivedAt",
+        "archivedBy",
+        "budget",
+        "budget.annualAllocated",
+        "budget.currency",
+        "budget.quarterlyAllocated",
+        "budget.utilized",
+        "code",
+        "createdAt",
+        "createdBy",
+        "description",
+        "industryProfile",
+        "isDefault",
+        "level",
+        "metadata",
+        "name",
+        "parentDepartmentId",
+        "path",
+        "pillar",
+        "slug",
+        "status",
+        "updatedAt"
+      ],
+      "enums": {
+        "status": [
+          "active"
+        ],
+        "industryProfile": [
+          "custom",
+          "ecommerce_agency"
+        ],
+        "budget.currency": [
+          "INR"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "createdBy": "users"
+      },
+      "aliases": [
+        "departments",
+        "department"
+      ]
+    },
+    "emailcampaigns": {
+      "name": "emailcampaigns",
+      "access_level": "employee",
+      "department": "marketing",
+      "count": 0,
+      "title_field": "name",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "emailcampaigns",
+        "email campaigns",
+        "email campaign"
+      ]
+    },
+    "emailtemplates": {
+      "name": "emailtemplates",
+      "access_level": "employee",
+      "department": "operations",
+      "count": 0,
+      "title_field": "name",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "emailtemplates",
+        "email templates",
+        "email template"
+      ]
+    },
+    "employeedocuments": {
+      "name": "employeedocuments",
+      "access_level": "hr",
+      "department": "hr",
+      "count": 0,
+      "title_field": "name",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "employeedocuments",
+        "employee documents",
+        "employee document"
+      ]
+    },
+    "faqs": {
+      "name": "faqs",
+      "access_level": "all",
+      "department": "support",
+      "count": 17,
+      "title_field": "question",
+      "fields": [
+        "_id",
+        "answer",
+        "categories",
+        "categories.dashboard",
+        "categories.home",
+        "categories.pricing",
+        "createdAt",
+        "order",
+        "question",
+        "updatedAt"
+      ],
+      "enums": {},
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "faqs"
+      ]
+    },
+    "feedbacks": {
+      "name": "feedbacks",
+      "access_level": "employee",
+      "department": "support",
+      "count": 0,
+      "title_field": "title",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "feedbacks",
+        "feedback"
+      ]
+    },
+    "flexsellattributions": {
+      "name": "flexsellattributions",
+      "access_level": "employee",
+      "department": "sales",
+      "count": 1,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "assignedAt",
+        "assignedBy",
+        "createdAt",
+        "fakhriUserId",
+        "flexsellCustomerId",
+        "updatedAt"
+      ],
+      "enums": {},
+      "date_fields": [
+        "assignedAt",
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "fakhriUserId": "users",
+        "assignedBy": "users"
+      },
+      "aliases": [
+        "flexsellattributions",
+        "flexsell attributions",
+        "flexsell attribution"
+      ]
+    },
+    "hsns": {
+      "name": "hsns",
+      "access_level": "all",
+      "department": "finance",
+      "count": 4,
+      "title_field": "hsnCode",
+      "fields": [
+        "_id",
+        "createdAt",
+        "description",
+        "hsnCode",
+        "order",
+        "serviceName",
+        "updatedAt"
+      ],
+      "enums": {},
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "hsns"
+      ]
+    },
+    "invoices": {
+      "name": "invoices",
+      "access_level": "finance",
+      "department": "finance",
+      "count": 91,
+      "title_field": "invoiceNumber",
+      "fields": [
+        "_id",
+        "amount",
+        "amountPaise",
+        "cancellationReason",
+        "cancelledAt",
+        "cancelledBy",
+        "cancelledBy.id",
+        "cancelledBy.name",
+        "category",
+        "client",
+        "client.accountId",
+        "client.address",
+        "client.city",
+        "client.company",
+        "client.country",
+        "client.email",
+        "client.gstNo",
+        "client.id",
+        "client.name",
+        "client.phone",
+        "client.state",
+        "createdAt",
+        "createdBy",
+        "createdBy.email",
+        "createdBy.id",
+        "createdBy.name",
+        "createdBy.role",
+        "currency",
+        "date",
+        "dueDate",
+        "exchangeRate",
+        "excludeFromRevenue",
+        "gstMode",
+        "invoiceNumber",
+        "isDeleted",
+        "isManualAmount"
+      ],
+      "enums": {
+        "client.state": [
+          "Madhya Pradesh",
+          "Maharashtra",
+          "Uttar Pradesh",
+          "Chhattisgarh",
+          "Kerala",
+          "Telangana",
+          "Delhi",
+          "Gujarat"
+        ],
+        "status": [
+          "Paid"
+        ],
+        "seller.state": [
+          "Madhya Pradesh"
+        ],
+        "currency": [
+          "INR"
+        ],
+        "createdBy.role": [
+          "Workspace"
+        ],
+        "category": [
+          "services"
+        ],
+        "gstMode": [
+          "exclusive"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "date",
+        "dueDate",
+        "paymentDetails.paidAt",
+        "syncStatus.lastSyncedAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "client.id": "users",
+        "client.accountId": "clientaccounts"
+      },
+      "aliases": [
+        "invoices",
+        "invoice"
+      ]
+    },
+    "jobapplications": {
+      "name": "jobapplications",
+      "access_level": "hr",
+      "department": "hr",
+      "count": 866,
+      "title_field": "fullName",
+      "fields": [
+        "_id",
+        "coverLetter",
+        "createdAt",
+        "email",
+        "fullName",
+        "jobId",
+        "jobTitle",
+        "phone",
+        "resume",
+        "status",
+        "updatedAt"
+      ],
+      "enums": {
+        "status": [
+          "applied"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "jobId": "jobs"
+      },
+      "aliases": [
+        "jobapplications",
+        "job applications",
+        "job application"
+      ]
+    },
+    "jobs": {
+      "name": "jobs",
+      "access_level": "all",
+      "department": "hr",
+      "count": 6,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "createdAt",
+        "department",
+        "description",
+        "experience",
+        "location",
+        "order",
+        "requirements",
+        "status",
+        "title",
+        "type",
+        "updatedAt"
+      ],
+      "enums": {
+        "department": [
+          "2",
+          "10",
+          "5",
+          "1",
+          "4"
+        ],
+        "type": [
+          "Full Time Paid",
+          "Full-Time Internship",
+          "Full-Time Contractual"
+        ],
+        "status": [
+          "open"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "jobs"
+      ]
+    },
+    "kpiassignments": {
+      "name": "kpiassignments",
+      "access_level": "operations",
+      "department": "operations",
+      "count": 299,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "allowOverride",
+        "bindingBrokenNotifiedAt",
+        "completions",
+        "createdAt",
+        "createdBy",
+        "deactivatedAt",
+        "deliverableBinding",
+        "deliverableBinding.accountId",
+        "deliverableBinding.serviceId",
+        "deliverableBinding.serviceName",
+        "effectiveFrom",
+        "effectiveTo",
+        "inherit",
+        "kpiDefinitionId",
+        "scopeId",
+        "scopeType",
+        "sourceAssignmentId",
+        "sourceConfigOverride",
+        "spawnedTasks",
+        "splitTargetOnly",
+        "status",
+        "updatedAt",
+        "weight",
+        "weightOverride"
+      ],
+      "enums": {
+        "scopeType": [
+          "user",
+          "team",
+          "department"
+        ],
+        "status": [
+          "active",
+          "inactive"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "deactivatedAt",
+        "effectiveFrom",
+        "effectiveTo",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "kpiDefinitionId": "kpidefinitions",
+        "sourceAssignmentId": "kpiassignments",
+        "createdBy": "users"
+      },
+      "aliases": [
+        "kpiassignments",
+        "kpi assignments",
+        "kpi assignment"
+      ]
+    },
+    "kpicorrections": {
+      "name": "kpicorrections",
+      "access_level": "operations",
+      "department": "operations",
+      "count": 0,
+      "title_field": "title",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "kpicorrections",
+        "kpi corrections",
+        "kpi correction"
+      ]
+    },
+    "kpidefinitions": {
+      "name": "kpidefinitions",
+      "access_level": "employee",
+      "department": "operations",
+      "count": 16,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "capPercent",
+        "category",
+        "code",
+        "countedIn",
+        "createdAt",
+        "createdBy",
+        "customFields",
+        "dataSource",
+        "dataSource.config",
+        "dataSource.type",
+        "defaultPeriod",
+        "description",
+        "direction",
+        "formula",
+        "formula.calculation",
+        "formula.denominator",
+        "lastUpdatedBy",
+        "measurement",
+        "metricKey",
+        "name",
+        "onMissingData",
+        "scopeLevel",
+        "status",
+        "targetBenchmark",
+        "targetInheritance",
+        "unit",
+        "updatedAt",
+        "weight"
+      ],
+      "enums": {
+        "category": [
+          "DELIVERY & PRODUCTIVITY",
+          "Sales",
+          "GOAL",
+          "OPERATIONS",
+          "SALES & REVENUE"
+        ],
+        "direction": [
+          "higher_is_better"
+        ],
+        "dataSource.type": [
+          "lead",
+          "account_tags",
+          "task",
+          "plan_deliverables",
+          "client_retention",
+          "client_sales_target"
+        ],
+        "status": [
+          "active"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "createdBy": "users"
+      },
+      "aliases": [
+        "kpidefinitions",
+        "kpi definitions",
+        "kpi definition"
+      ]
+    },
+    "kpiperformancerecords": {
+      "name": "kpiperformancerecords",
+      "access_level": "operations",
+      "department": "operations",
+      "count": 370,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "achievementPercent",
+        "actualValue",
+        "breakdown",
+        "capPercent",
+        "computedAt",
+        "computedBy",
+        "correctedActual",
+        "correctedAt",
+        "correctedTarget",
+        "correctionId",
+        "createdAt",
+        "dataStatus",
+        "direction",
+        "estimated",
+        "excluded",
+        "exclusionReason",
+        "failureReason",
+        "isFinal",
+        "kpiDefinitionId",
+        "lastSuccessfulAt",
+        "manualEnteredAt",
+        "manualValue",
+        "pacedTarget",
+        "pendingManualAt",
+        "pendingManualBy",
+        "pendingManualNote",
+        "pendingManualValue",
+        "periodEnd",
+        "periodStart",
+        "periodType",
+        "resolvedConfig",
+        "resolvedConfig.dateField",
+        "resolvedConfig.durationType",
+        "resolvedConfig.field",
+        "resolvedConfig.includeOpen"
+      ],
+      "enums": {
+        "scopeType": [
+          "user",
+          "team",
+          "department"
+        ],
+        "dataStatus": [
+          "success",
+          "no_data"
+        ],
+        "direction": [
+          "higher_is_better"
+        ],
+        "periodType": [
+          "monthly"
+        ],
+        "resolvedConfig.mode": [
+          "conversion_rate",
+          "achievement",
+          "contacted_rate"
+        ],
+        "resolvedConfig.durationType": [
+          "monthly"
+        ],
+        "resolvedConfig.status": [
+          "Completed",
+          "won"
+        ]
+      },
+      "date_fields": [
+        "computedAt",
+        "createdAt",
+        "lastSuccessfulAt",
+        "periodEnd",
+        "periodStart",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "kpiDefinitionId": "kpidefinitions"
+      },
+      "aliases": [
+        "kpiperformancerecords",
+        "kpi performance records",
+        "kpi performance record"
+      ]
+    },
+    "kpiperiods": {
+      "name": "kpiperiods",
+      "access_level": "operations",
+      "department": "operations",
+      "count": 2,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "closedAt",
+        "closedBy",
+        "createdAt",
+        "createdBy",
+        "endDate",
+        "frozenRecordCount",
+        "frozenSnapshotCount",
+        "label",
+        "lastComputedAt",
+        "periodType",
+        "reopenCount",
+        "reopenReason",
+        "reopenedAt",
+        "reopenedBy",
+        "startDate",
+        "status",
+        "updatedAt"
+      ],
+      "enums": {
+        "periodType": [
+          "monthly"
+        ],
+        "status": [
+          "open"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "endDate",
+        "lastComputedAt",
+        "startDate",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "kpiperiods",
+        "kpi periods",
+        "kpi period"
+      ]
+    },
+    "kpitargets": {
+      "name": "kpitargets",
+      "access_level": "operations",
+      "department": "operations",
+      "count": 297,
+      "title_field": "targetCode",
+      "fields": [
+        "_id",
+        "approvalStatus",
+        "approvedAt",
+        "approvedBy",
+        "assignedAt",
+        "assignedBy",
+        "carriedFrom",
+        "createdAt",
+        "kpiAssignmentId",
+        "kpiDefinitionId",
+        "periodEnd",
+        "periodStart",
+        "periodType",
+        "previousTargetValue",
+        "rejectionReason",
+        "scopeId",
+        "scopeType",
+        "setBy",
+        "splitId",
+        "status",
+        "supersededAt",
+        "supersededBy",
+        "targetValue",
+        "updatedAt"
+      ],
+      "enums": {
+        "scopeType": [
+          "user",
+          "team"
+        ],
+        "periodType": [
+          "monthly"
+        ],
+        "approvalStatus": [
+          "approved",
+          "superseded"
+        ],
+        "status": [
+          "approved"
+        ]
+      },
+      "date_fields": [
+        "approvedAt",
+        "assignedAt",
+        "createdAt",
+        "periodEnd",
+        "periodStart",
+        "supersededAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "kpiAssignmentId": "kpiassignments",
+        "kpiDefinitionId": "kpidefinitions",
+        "assignedBy": "users"
+      },
+      "aliases": [
+        "kpitargets",
+        "kpi targets",
+        "kpi target"
+      ]
+    },
+    "leads": {
+      "name": "leads",
+      "access_level": "employee",
+      "department": "sales",
+      "count": 2828,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "assignedTo",
+        "assignedToName",
+        "budgetPaise",
+        "city",
+        "closedAt",
+        "company",
+        "contactedAt",
+        "convertedAt",
+        "convertedClientId",
+        "convertedCompanyId",
+        "createdAt",
+        "createdBy",
+        "deletedAt",
+        "deletedBy",
+        "departmentId",
+        "email",
+        "externalId",
+        "flexsellCustomerId",
+        "flexsellProvisionedAt",
+        "flexsellProvisionedBy",
+        "followUpStatus",
+        "followUps",
+        "followUpsCount",
+        "importBatchId",
+        "isDeleted",
+        "leadCode",
+        "lostReason",
+        "name",
+        "notes",
+        "pendingBudgetAt",
+        "pendingBudgetBy",
+        "pendingBudgetPaise",
+        "pendingWonAt",
+        "pendingWonBy",
+        "pendingWonFrom"
+      ],
+      "enums": {
+        "source": [
+          "website"
+        ],
+        "status": [
+          "contacted",
+          "lost",
+          "qualified",
+          "won"
+        ],
+        "followUpStatus": [
+          "none"
+        ]
+      },
+      "date_fields": [
+        "closedAt",
+        "contactedAt",
+        "createdAt",
+        "flexsellProvisionedAt",
+        "updatedAt",
+        "wonAt"
+      ],
+      "ref_fields": {
+        "assignedTo": "users",
+        "departmentId": "departments",
+        "teamId": "teams",
+        "wonDepartmentId": "departments",
+        "wonTeamId": "teams"
+      },
+      "aliases": [
+        "leads"
+      ]
+    },
+    "leavebalances": {
+      "name": "leavebalances",
+      "access_level": "employee",
+      "department": "hr",
+      "count": 50,
+      "title_field": "fiscalYear",
+      "fields": [
+        "_id",
+        "casualBalance",
+        "casualUsed",
+        "createdAt",
+        "earnedBalance",
+        "earnedUsed",
+        "fiscalYear",
+        "sickBalance",
+        "sickUsed",
+        "updatedAt",
+        "userId"
+      ],
+      "enums": {},
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "userId": "users"
+      },
+      "aliases": [
+        "leavebalances",
+        "leave balances",
+        "leave balance"
+      ]
+    },
+    "leaverequests": {
+      "name": "leaverequests",
+      "access_level": "employee",
+      "department": "hr",
+      "count": 0,
+      "title_field": "leaveType",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "leaverequests",
+        "leave requests",
+        "leave request"
+      ]
+    },
+    "metriclibraries": {
+      "name": "metriclibraries",
+      "access_level": "employee",
+      "department": "operations",
+      "count": 1,
+      "title_field": "metricName",
+      "fields": [
+        "_id",
+        "availability",
+        "category",
+        "createdAt",
+        "createdBy",
+        "defaultDataSource",
+        "defaultDataSource.type",
+        "description",
+        "direction",
+        "industryProfile",
+        "isSystemPreset",
+        "measurement",
+        "metricKey",
+        "name",
+        "status",
+        "suggestedCalculation",
+        "unit",
+        "updatedAt"
+      ],
+      "enums": {
+        "category": [
+          "Operations"
+        ],
+        "industryProfile": [
+          "ecommerce"
+        ],
+        "direction": [
+          "higher_is_better"
+        ],
+        "defaultDataSource.type": [
+          "manual"
+        ],
+        "status": [
+          "active"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "createdBy": "users"
+      },
+      "aliases": [
+        "metriclibraries",
+        "metric libraries",
+        "metric library"
+      ]
+    },
+    "milestones": {
+      "name": "milestones",
+      "access_level": "all",
+      "department": "general",
+      "count": 6,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "createdAt",
+        "description",
+        "image",
+        "order",
+        "title",
+        "updatedAt",
+        "year"
+      ],
+      "enums": {},
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "milestones",
+        "milestone"
+      ]
+    },
+    "notes": {
+      "name": "notes",
+      "access_level": "employee",
+      "department": "operations",
+      "count": 900,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "accountId",
+        "author",
+        "authorId",
+        "clientId",
+        "content",
+        "createdAt",
+        "date",
+        "kind",
+        "updatedAt"
+      ],
+      "enums": {},
+      "date_fields": [
+        "createdAt",
+        "date",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "clientId": "users",
+        "authorId": "users",
+        "accountId": "clientaccounts"
+      },
+      "aliases": [
+        "notes"
+      ]
+    },
+    "npssurveys": {
+      "name": "npssurveys",
+      "access_level": "employee",
+      "department": "support",
+      "count": 0,
+      "title_field": "title",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "npssurveys",
+        "nps surveys",
+        "nps survey"
+      ]
+    },
+    "orgmemberships": {
+      "name": "orgmemberships",
+      "access_level": "employee",
+      "department": "operations",
+      "count": 183,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "createdAt",
+        "createdBy",
+        "effectiveFrom",
+        "effectiveTo",
+        "isPrimary",
+        "role",
+        "scopeId",
+        "scopeType",
+        "status",
+        "updatedAt",
+        "userId"
+      ],
+      "enums": {
+        "scopeType": [
+          "team",
+          "department"
+        ],
+        "role": [
+          "member",
+          "lead",
+          "head"
+        ],
+        "status": [
+          "active",
+          "inactive"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "effectiveFrom",
+        "effectiveTo",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "userId": "users",
+        "createdBy": "users"
+      },
+      "aliases": [
+        "orgmemberships",
+        "org memberships",
+        "org membership"
+      ]
+    },
+    "orgroletemplates": {
+      "name": "orgroletemplates",
+      "access_level": "employee",
+      "department": "hr",
+      "count": 3,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "appliesTo",
+        "createdAt",
+        "denies",
+        "description",
+        "isSystem",
+        "key",
+        "name",
+        "permissions",
+        "seededPermissions",
+        "status",
+        "updatedAt"
+      ],
+      "enums": {
+        "status": [
+          "active"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "orgroletemplates",
+        "org role templates",
+        "org role template"
+      ]
+    },
+    "orgversions": {
+      "name": "orgversions",
+      "access_level": "employee",
+      "department": "operations",
+      "count": 1,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "at",
+        "v"
+      ],
+      "enums": {},
+      "date_fields": [
+        "at"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "orgversions",
+        "org versions",
+        "org version"
+      ]
+    },
+    "permissions": {
+      "name": "permissions",
+      "access_level": "employee",
+      "department": "general",
+      "count": 11,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "category",
+        "createdAt",
+        "key",
+        "label",
+        "updatedAt"
+      ],
+      "enums": {
+        "category": [
+          "Tasks",
+          "Intelligence",
+          "Teams",
+          "Clients",
+          "Plans"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "permissions",
+        "permission"
+      ]
+    },
+    "platformplans": {
+      "name": "platformplans",
+      "access_level": "all",
+      "department": "sales",
+      "count": 3,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "createdAt",
+        "description",
+        "enabledPillars",
+        "enabledPillars.crm",
+        "enabledPillars.erp",
+        "enabledPillars.hrms",
+        "enabledPillars.psa",
+        "excludedServices",
+        "includedServices",
+        "isArchived",
+        "isPublic",
+        "name",
+        "pricing",
+        "pricing.baseFeePaise",
+        "pricing.currency",
+        "pricing.perAdminPaise",
+        "pricing.perClientPaise",
+        "pricing.perDepartmentPaise",
+        "quotas",
+        "quotas.maxAdmins",
+        "quotas.maxClients",
+        "quotas.maxDepartments",
+        "quotas.maxSuperAdmins",
+        "quotas.maxTeams",
+        "slug",
+        "sortOrder",
+        "trialDays",
+        "updatedAt"
+      ],
+      "enums": {
+        "pricing.currency": [
+          "INR"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "platformplans",
+        "platform plans",
+        "platform plan"
+      ]
+    },
+    "platformroles": {
+      "name": "platformroles",
+      "access_level": "employee",
+      "department": "operations",
+      "count": 3,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "createdAt",
+        "createdBy",
+        "description",
+        "industryProfile",
+        "isSystemDefault",
+        "name",
+        "permissions",
+        "scopeLevel",
+        "slug",
+        "status",
+        "updatedAt"
+      ],
+      "enums": {
+        "industryProfile": [
+          "custom"
+        ],
+        "status": [
+          "active"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "createdBy": "users"
+      },
+      "aliases": [
+        "platformroles",
+        "platform roles",
+        "platform role"
+      ]
+    },
+    "platformserviceconfigs": {
+      "name": "platformserviceconfigs",
+      "access_level": "all",
+      "department": "operations",
+      "count": 54,
+      "title_field": "serviceName",
+      "fields": [
+        "_id",
+        "createdAt",
+        "defaultStatus",
+        "description",
+        "isSeeded",
+        "name",
+        "pillar",
+        "serviceKey",
+        "sortOrder",
+        "tier",
+        "updatedAt",
+        "workspaceOverrides",
+        "workspaceOverrides.fakhri2_dot_0"
+      ],
+      "enums": {
+        "defaultStatus": [
+          "active"
+        ],
+        "tier": [
+          "standard",
+          "core"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "platformserviceconfigs",
+        "platform service configs",
+        "platform service config"
+      ]
+    },
+    "platformsubscriptions": {
+      "name": "platformsubscriptions",
+      "access_level": "all",
+      "department": "sales",
+      "count": 0,
+      "title_field": "name",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "platformsubscriptions",
+        "platform subscriptions",
+        "platform subscription"
+      ]
+    },
+    "platformworkspaces": {
+      "name": "platformworkspaces",
+      "access_level": "employee",
+      "department": "general",
+      "count": 1,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "configVersion",
+        "createdAt",
+        "enabledPillars",
+        "enabledPillars.crm",
+        "enabledPillars.erp",
+        "enabledPillars.hrms",
+        "enabledPillars.psa",
+        "isDefault",
+        "name",
+        "pricingModel",
+        "pricingModel.baseFeePaise",
+        "pricingModel.currency",
+        "pricingModel.perAdminPaise",
+        "pricingModel.perClientPaise",
+        "pricingModel.perDepartmentPaise",
+        "quotas",
+        "quotas.maxAdmins",
+        "quotas.maxClients",
+        "quotas.maxDepartments",
+        "quotas.maxSuperAdmins",
+        "quotas.maxTeams",
+        "slug",
+        "status",
+        "tier",
+        "updatedAt",
+        "workspaceId"
+      ],
+      "enums": {
+        "pricingModel.currency": [
+          "INR"
+        ],
+        "status": [
+          "active"
+        ],
+        "tier": [
+          "enterprise"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "platformworkspaces",
+        "platform workspaces",
+        "platform workspace"
+      ]
+    },
+    "pricingfeatures": {
+      "name": "pricingfeatures",
+      "access_level": "all",
+      "department": "sales",
+      "count": 34,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "createdAt",
+        "description",
+        "order",
+        "text",
+        "updatedAt"
+      ],
+      "enums": {},
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "pricingfeatures",
+        "pricing features",
+        "pricing feature"
+      ]
+    },
+    "pricingplans": {
+      "name": "pricingplans",
+      "access_level": "all",
+      "department": "sales",
+      "count": 8,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "applicableAccountTypes",
+        "createdAt",
+        "cta",
+        "description",
+        "durationUnit",
+        "durationValue",
+        "features",
+        "highlighted",
+        "hsnCode",
+        "isGeneral",
+        "isVisibleOnWebsite",
+        "name",
+        "order",
+        "period",
+        "planId",
+        "planServices",
+        "prices",
+        "prices.monthly",
+        "prices.monthlyUSD",
+        "subtitle",
+        "updatedAt"
+      ],
+      "enums": {},
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "pricingplans",
+        "pricing plans",
+        "pricing plan"
+      ]
+    },
+    "profileupdaterequests": {
+      "name": "profileupdaterequests",
+      "access_level": "hr",
+      "department": "hr",
+      "count": 15,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "adminNotes",
+        "client",
+        "createdAt",
+        "newData",
+        "newData.company",
+        "newData.gstNo",
+        "newData.location",
+        "newData.name",
+        "newData.phone",
+        "oldData",
+        "oldData.company",
+        "oldData.emergencyContact",
+        "oldData.gstNo",
+        "oldData.location",
+        "oldData.name",
+        "oldData.phone",
+        "oldData.workLocation",
+        "status",
+        "updatedAt",
+        "user",
+        "userName",
+        "userRole"
+      ],
+      "enums": {
+        "userRole": [
+          "client",
+          "admin"
+        ],
+        "status": [
+          "approved"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "profileupdaterequests",
+        "profile update requests",
+        "profile update request"
+      ]
+    },
+    "reportdefinitions": {
+      "name": "reportdefinitions",
+      "access_level": "operations",
+      "department": "operations",
+      "count": 0,
+      "title_field": "name",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "reportdefinitions",
+        "report definitions",
+        "report definition"
+      ]
+    },
+    "reportingrelations": {
+      "name": "reportingrelations",
+      "access_level": "employee",
+      "department": "hr",
+      "count": 43,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "contextId",
+        "contextType",
+        "createdAt",
+        "createdBy",
+        "effectiveFrom",
+        "effectiveTo",
+        "managerUserId",
+        "subordinateUserId",
+        "updatedAt"
+      ],
+      "enums": {
+        "contextType": [
+          "global"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "effectiveFrom",
+        "effectiveTo",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "subordinateUserId": "users",
+        "managerUserId": "users",
+        "createdBy": "users"
+      },
+      "aliases": [
+        "reportingrelations",
+        "reporting relations",
+        "reporting relation"
+      ]
+    },
+    "resourcecapacities": {
+      "name": "resourcecapacities",
+      "access_level": "operations",
+      "department": "operations",
+      "count": 0,
+      "title_field": "title",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "resourcecapacities",
+        "resource capacities",
+        "resource capacity"
+      ]
+    },
+    "roles": {
+      "name": "roles",
+      "access_level": "employee",
+      "department": "general",
+      "count": 7,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "createdAt",
+        "defaultDataScope",
+        "description",
+        "name",
+        "permissionIds",
+        "status",
+        "updatedAt"
+      ],
+      "enums": {
+        "status": [
+          "active"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "roles"
+      ]
+    },
+    "scoresnapshots": {
+      "name": "scoresnapshots",
+      "access_level": "operations",
+      "department": "operations",
+      "count": 122,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "aggregatedScore",
+        "computedAt",
+        "coverage",
+        "coverage.scored",
+        "coverage.total",
+        "createdAt",
+        "directScore",
+        "directWeight",
+        "excludedKpis",
+        "finalScore",
+        "includedKpis",
+        "isFinal",
+        "lastCorrectionAt",
+        "periodEnd",
+        "periodStart",
+        "periodType",
+        "rank",
+        "scopeId",
+        "scopeType",
+        "totalWeight",
+        "updatedAt",
+        "version",
+        "weighting"
+      ],
+      "enums": {
+        "periodType": [
+          "monthly"
+        ],
+        "scopeType": [
+          "user",
+          "team",
+          "department",
+          "workspace"
+        ]
+      },
+      "date_fields": [
+        "computedAt",
+        "createdAt",
+        "lastCorrectionAt",
+        "periodEnd",
+        "periodStart",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "scoresnapshots",
+        "score snapshots",
+        "score snapshot"
+      ]
+    },
+    "services": {
+      "name": "services",
+      "access_level": "all",
+      "department": "operations",
+      "count": 7,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "benefits",
+        "category",
+        "createdAt",
+        "features",
+        "fullDescription",
+        "icon",
+        "order",
+        "serviceId",
+        "shortDescription",
+        "title",
+        "updatedAt"
+      ],
+      "enums": {
+        "category": [
+          "Account Services",
+          "Listing & Content",
+          "Growth",
+          "Operations"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "services",
+        "service"
+      ]
+    },
+    "servicetemplates": {
+      "name": "servicetemplates",
+      "access_level": "operations",
+      "department": "operations",
+      "count": 1,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "category",
+        "code",
+        "createdAt",
+        "createdBy",
+        "departmentId",
+        "description",
+        "isArchived",
+        "name",
+        "tasks",
+        "updatedAt"
+      ],
+      "enums": {
+        "category": [
+          "General"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "departmentId": "departments",
+        "createdBy": "users"
+      },
+      "aliases": [
+        "servicetemplates",
+        "service templates",
+        "service template"
+      ]
+    },
+    "settings": {
+      "name": "settings",
+      "access_level": "employee",
+      "department": "operations",
+      "count": 1,
+      "title_field": "key",
+      "fields": [
+        "_id",
+        "advancePreferences",
+        "advancePreferences.nextNumber",
+        "advancePreferences.padding",
+        "advancePreferences.prefix",
+        "allowedOfficeIps",
+        "approvalPolicy",
+        "approvalPolicy.autoApproveForSuperAdmin",
+        "approvalPolicy.proof",
+        "approvalPolicy.slaHours",
+        "approvalPolicy.taskCompletion",
+        "asset",
+        "contractPreferences",
+        "contractPreferences.nextNumber",
+        "contractPreferences.padding",
+        "contractPreferences.prefix",
+        "createdAt",
+        "defaults",
+        "defaults.maxClientsPerManager",
+        "defaults.sessionTimeout",
+        "defaults.taskETADays",
+        "defaults.taskPriority",
+        "emailNotifications",
+        "emailNotifications.newClientSignup",
+        "emailNotifications.taskOverdueAlert",
+        "emailNotifications.unassignedClientAlert",
+        "emailNotifications.weeklySummaryReport",
+        "employeePreferences",
+        "employeePreferences.nextNumber",
+        "employeePreferences.padding",
+        "employeePreferences.prefix",
+        "expenseCategories",
+        "expensePermissions",
+        "expensePermissions.canDeleteOwnExpenses",
+        "expensePermissions.canManageOwnExpenses",
+        "flexsellSync"
+      ],
+      "enums": {
+        "defaults.taskPriority": [
+          "Medium"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "flexsellSync.lastSyncedAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "settings",
+        "setting"
+      ]
+    },
+    "soptemplates": {
+      "name": "soptemplates",
+      "access_level": "employee",
+      "department": "operations",
+      "count": 0,
+      "title_field": "title",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "soptemplates",
+        "sop templates",
+        "sop template"
+      ]
+    },
+    "specialservicepages": {
+      "name": "specialservicepages",
+      "access_level": "all",
+      "department": "operations",
+      "count": 1,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "about",
+        "about.coreHighlights",
+        "about.whoWeAreText",
+        "about.whoWeAreTitle",
+        "about.whyLearnText",
+        "about.whyLearnTitle",
+        "admissions",
+        "admissions.altPhone",
+        "admissions.badge",
+        "admissions.campus",
+        "admissions.description",
+        "admissions.displayHelpline",
+        "admissions.email",
+        "admissions.heading",
+        "admissions.primaryPhone",
+        "badge",
+        "careerOpportunities",
+        "careerRoles",
+        "comparisonFeatures",
+        "contact",
+        "createdAt",
+        "customSections",
+        "description",
+        "eventSessions",
+        "faqs",
+        "featureCategories",
+        "hero",
+        "hero.badge",
+        "hero.ctaPrimaryLink",
+        "hero.ctaPrimaryText",
+        "hero.ctaSecondaryPhone",
+        "hero.ctaSecondaryText",
+        "hero.description",
+        "hero.enrollmentBenefit",
+        "hero.highlights"
+      ],
+      "enums": {
+        "metrics.batchType": [
+          "Blended (Theory + Hands-on Lab)"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "specialservicepages",
+        "specialservice pages",
+        "specialservice page"
+      ]
+    },
+    "subscriptionevents": {
+      "name": "subscriptionevents",
+      "access_level": "employee",
+      "department": "sales",
+      "count": 8,
+      "title_field": "event",
+      "fields": [
+        "_id",
+        "accountId",
+        "amountPaise",
+        "amountReason",
+        "approvalId",
+        "by",
+        "byName",
+        "clientId",
+        "createdAt",
+        "decidedAt",
+        "decidedBy",
+        "departmentId",
+        "invoiceId",
+        "kind",
+        "listPricePaise",
+        "method",
+        "newEnd",
+        "newStart",
+        "note",
+        "paymentDate",
+        "paymentOrderId",
+        "planId",
+        "planName",
+        "previousEnd",
+        "previousStart",
+        "proof",
+        "reference",
+        "rejectReason",
+        "startMode",
+        "status",
+        "teamId",
+        "undoOf",
+        "updatedAt"
+      ],
+      "enums": {
+        "status": [
+          "applied"
+        ],
+        "startMode": [
+          "auto"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "decidedAt",
+        "newEnd",
+        "newStart",
+        "paymentDate",
+        "previousEnd",
+        "previousStart",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "clientId": "users",
+        "accountId": "clientaccounts",
+        "by": "users",
+        "decidedBy": "users",
+        "invoiceId": "invoices"
+      },
+      "aliases": [
+        "subscriptionevents",
+        "subscription events",
+        "subscription event"
+      ]
+    },
+    "subscriptions": {
+      "name": "subscriptions",
+      "access_level": "all",
+      "department": "sales",
+      "count": 0,
+      "title_field": "name",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "subscriptions",
+        "subscription"
+      ]
+    },
+    "supporttickets": {
+      "name": "supporttickets",
+      "access_level": "employee",
+      "department": "support",
+      "count": 1,
+      "title_field": "subject",
+      "fields": [
+        "_id",
+        "assignedTo",
+        "category",
+        "clientAccountId",
+        "clientId",
+        "closedAt",
+        "createdAt",
+        "feedback",
+        "isDeleted",
+        "messages",
+        "priority",
+        "rating",
+        "resolvedAt",
+        "slaDueAt",
+        "status",
+        "subject",
+        "ticketCode",
+        "updatedAt"
+      ],
+      "enums": {
+        "category": [
+          "technical"
+        ],
+        "priority": [
+          "urgent"
+        ],
+        "status": [
+          "closed"
+        ]
+      },
+      "date_fields": [
+        "closedAt",
+        "createdAt",
+        "resolvedAt",
+        "slaDueAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "clientId": "users"
+      },
+      "aliases": [
+        "supporttickets",
+        "support tickets",
+        "support ticket"
+      ]
+    },
+    "tasks": {
+      "name": "tasks",
+      "access_level": "employee",
+      "department": "operations",
+      "count": 7402,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "assignee",
+        "assignee.id",
+        "assignee.name",
+        "attachment",
+        "client",
+        "client.accountId",
+        "client.accountTypeName",
+        "client.company",
+        "client.id",
+        "client.name",
+        "completedAt",
+        "createdAt",
+        "departmentId",
+        "description",
+        "dueDate",
+        "dueDateAt",
+        "lastReminderSentAt",
+        "orgStampEstimated",
+        "owner",
+        "planForWeek",
+        "priority",
+        "shortNote",
+        "status",
+        "tags",
+        "taskId",
+        "teamId",
+        "title",
+        "updatedAt",
+        "updates"
+      ],
+      "enums": {
+        "status": [
+          "Completed",
+          "Cancelled"
+        ],
+        "priority": [
+          "Medium",
+          "High"
+        ]
+      },
+      "date_fields": [
+        "completedAt",
+        "createdAt",
+        "dueDateAt",
+        "lastReminderSentAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "client.id": "users",
+        "client.accountId": "clientaccounts",
+        "assignee.id": "users",
+        "departmentId": "departments",
+        "teamId": "teams"
+      },
+      "aliases": [
+        "tasks"
+      ]
+    },
+    "teammembers": {
+      "name": "teammembers",
+      "access_level": "employee",
+      "department": "hr",
+      "count": 32,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "category",
+        "createdAt",
+        "image",
+        "name",
+        "order",
+        "role",
+        "updatedAt"
+      ],
+      "enums": {
+        "category": [
+          "Rising Stars",
+          "Senior Management",
+          "Core Leadership"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "teammembers",
+        "team members",
+        "team member"
+      ]
+    },
+    "teams": {
+      "name": "teams",
+      "access_level": "employee",
+      "department": "operations",
+      "count": 10,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "allowedServices",
+        "archiveReason",
+        "archivedAt",
+        "archivedBy",
+        "capacity",
+        "capacity.maxClients",
+        "capacity.maxStoryPoints",
+        "capacity.targetUtilization",
+        "channels",
+        "clientCount",
+        "code",
+        "createdAt",
+        "departmentId",
+        "description",
+        "domains",
+        "isDefault",
+        "leadId",
+        "marketplace",
+        "memberIds",
+        "name",
+        "slug",
+        "status",
+        "tags",
+        "updatedAt"
+      ],
+      "enums": {
+        "status": [
+          "active"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "leadId": "users",
+        "departmentId": "departments"
+      },
+      "aliases": [
+        "teams"
+      ]
+    },
+    "test_positional_operator_scratch": {
+      "name": "test_positional_operator_scratch",
+      "access_level": "employee",
+      "department": "general",
+      "count": 0,
+      "title_field": "title",
+      "fields": [],
+      "enums": {},
+      "date_fields": [],
+      "ref_fields": {},
+      "aliases": [
+        "test_positional_operator_scratch",
+        "test positional operator scratch"
+      ]
+    },
+    "testimonials": {
+      "name": "testimonials",
+      "access_level": "all",
+      "department": "sales",
+      "count": 9,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "author",
+        "author.company",
+        "author.image",
+        "author.name",
+        "category",
+        "content",
+        "createdAt",
+        "featured",
+        "metric",
+        "metric.label",
+        "metric.value",
+        "order",
+        "rating",
+        "type",
+        "updatedAt"
+      ],
+      "enums": {
+        "type": [
+          "social"
+        ],
+        "category": [
+          "General"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "testimonials",
+        "testimonial"
+      ]
+    },
+    "users": {
+      "name": "users",
+      "access_level": "employee",
+      "department": "hr",
+      "count": 1610,
+      "title_field": "name",
+      "fields": [
+        "_id",
+        "address",
+        "adminRole",
+        "adsManager",
+        "adsManagerId",
+        "amount",
+        "assignedAdminIds",
+        "assignedClientIds",
+        "bankDetails",
+        "bankDetails.accountHolderName",
+        "bankDetails.accountNumber",
+        "bankDetails.bankName",
+        "bankDetails.ifscCode",
+        "bloodGroup",
+        "city",
+        "company",
+        "confirmationDate",
+        "country",
+        "createdAt",
+        "dateOfBirth",
+        "department",
+        "departmentId",
+        "departmentIds",
+        "designation",
+        "discount",
+        "email",
+        "emergencyContact",
+        "emergencyContact.address",
+        "emergencyContact.name",
+        "emergencyContact.phone",
+        "emergencyContact.relation",
+        "employeeId",
+        "employmentType",
+        "gender",
+        "gstNo",
+        "hasAccounts"
+      ],
+      "enums": {
+        "role": [
+          "client",
+          "admin"
+        ],
+        "plan": [
+          "Elite",
+          "Free",
+          "Premium",
+          "Basic",
+          "elite",
+          "growth"
+        ],
+        "status": [
+          "active"
+        ],
+        "marketplace": [
+          "Amazon.in",
+          "Flipkart",
+          "Amazon.com"
+        ],
+        "stage": [
+          "Support Ongoing",
+          "Followup-in-Review",
+          "GMS 1k-5k",
+          "Ongoing Support",
+          "None",
+          "Support On Going",
+          "GMS 10k-15k",
+          "GMS 5k-10k"
+        ],
+        "employmentType": [
+          "full_time"
+        ],
+        "orgRole": [
+          "member",
+          "head",
+          "lead"
+        ],
+        "supportType": [
+          "Normal",
+          "Same Day"
+        ],
+        "adminRole": [
+          "Account Manager",
+          "Graphics Designer"
+        ],
+        "department": [
+          "Ecom Management",
+          "IT and Development"
+        ],
+        "leadSource": [
+          "STM",
+          "SA"
+        ],
+        "state": [
+          "Chhattisgarh"
+        ]
+      },
+      "date_fields": [
+        "createdAt",
+        "joinedDate",
+        "joiningDate",
+        "subscriptionEnd",
+        "subscriptionStart",
+        "updatedAt"
+      ],
+      "ref_fields": {
+        "adsManagerId": "users",
+        "departmentId": "departments",
+        "managerId": "users",
+        "salesManagerId": "users"
+      },
+      "aliases": [
+        "users"
+      ]
+    },
+    "webpages": {
+      "name": "webpages",
+      "access_level": "all",
+      "department": "legal",
+      "count": 3,
+      "title_field": "title",
+      "fields": [
+        "_id",
+        "content",
+        "createdAt",
+        "lastUpdated",
+        "slug",
+        "title",
+        "updatedAt"
+      ],
+      "enums": {},
+      "date_fields": [
+        "createdAt",
+        "lastUpdated",
+        "updatedAt"
+      ],
+      "ref_fields": {},
+      "aliases": [
+        "webpages",
+        "web pages",
+        "web page"
+      ]
+    }
+  },
+  "code_prefixes": {
+    "EDOCFT": "coupons",
+    "FSW-": "flexsellattributions",
+    "FISIPL": "invoices",
+    "CMEG26-27-": "invoices",
+    "LEAD-": "leads",
+    "TCK-": "supporttickets",
+    "TSK-": "tasks",
+    "EMP-": "users"
+  },
+  "team_names": [
+    "SOA-S",
+    "TEAM-SOA-S",
+    "Flexsell Management",
+    "Dropshipping Sales",
+    "PSOA-S",
+    "TEAM-PSOA-S",
+    "DMAX",
+    "FETA Sales",
+    "Development",
+    "SOA-AM",
+    "TEAM-SOA-AM",
+    "Human Resources",
+    "PSOA-AM",
+    "TEAM-PSOA-AM"
+  ],
+  "department_names": [
+    "DMAX",
+    "Sales",
+    "DEP-SALES",
+    "Ecom Management",
+    "DEP-ECOM",
+    "IT and Development",
+    "IT&DEV"
+  ],
+  "relationships": [
+    [
+      "accounttypes",
+      "_id",
+      "clientaccounts",
+      "accountTypeId"
+    ],
+    [
+      "accounttypes",
+      "name",
+      "clientaccounts",
+      "marketplace"
+    ],
+    [
+      "accounttypes",
+      "name",
+      "teams",
+      "marketplace"
+    ],
+    [
+      "accounttypes",
+      "name",
+      "tasks",
+      "client.accountTypeName"
+    ],
+    [
+      "accounttypes",
+      "name",
+      "pricingplans",
+      "name"
+    ],
+    [
+      "departments",
+      "_id",
+      "teams",
+      "departmentId"
+    ],
+    [
+      "departments",
+      "_id",
+      "clientaccounts",
+      "departmentIds"
+    ],
+    [
+      "departments",
+      "_id",
+      "tasks",
+      "departmentId"
+    ],
+    [
+      "departments",
+      "_id",
+      "leads",
+      "departmentId"
+    ],
+    [
+      "users",
+      "_id",
+      "clientcompanies",
+      "clientId"
+    ],
+    [
+      "users",
+      "_id",
+      "clientaccounts",
+      "clientId"
+    ],
+    [
+      "users",
+      "teams",
+      "teams",
+      "_id"
+    ],
+    [
+      "users",
+      "_id",
+      "tasks",
+      "client.id"
+    ],
+    [
+      "users",
+      "_id",
+      "notes",
+      "clientId"
+    ],
+    [
+      "users",
+      "_id",
+      "subscriptionevents",
+      "clientId"
+    ],
+    [
+      "users",
+      "_id",
+      "supporttickets",
+      "clientId"
+    ],
+    [
+      "users",
+      "_id",
+      "invoices",
+      "client.id"
+    ],
+    [
+      "users",
+      "email",
+      "leads",
+      "email"
+    ],
+    [
+      "users",
+      "name",
+      "approvalrequests",
+      "clientName"
+    ],
+    [
+      "users",
+      "_id",
+      "profileupdaterequests",
+      "client"
+    ],
+    [
+      "users",
+      "_id",
+      "teams",
+      "leadId"
+    ],
+    [
+      "users",
+      "_id",
+      "teams",
+      "memberIds"
+    ],
+    [
+      "users",
+      "_id",
+      "orgmemberships",
+      "userId"
+    ],
+    [
+      "users",
+      "_id",
+      "reportingrelations",
+      "subordinateUserId"
+    ],
+    [
+      "users",
+      "_id",
+      "reportingrelations",
+      "managerUserId"
+    ],
+    [
+      "users",
+      "_id",
+      "leavebalances",
+      "userId"
+    ],
+    [
+      "users",
+      "_id",
+      "clientaccounts",
+      "managerId"
+    ],
+    [
+      "users",
+      "_id",
+      "tasks",
+      "assignee.id"
+    ],
+    [
+      "users",
+      "_id",
+      "notes",
+      "authorId"
+    ],
+    [
+      "users",
+      "_id",
+      "leads",
+      "assignedTo"
+    ],
+    [
+      "users",
+      "_id",
+      "scoresnapshots",
+      "scopeId"
+    ],
+    [
+      "users",
+      "_id",
+      "approvalrequests",
+      "decidedBy"
+    ],
+    [
+      "clientcompanies",
+      "clientId",
+      "users",
+      "_id"
+    ],
+    [
+      "clientcompanies",
+      "_id",
+      "clientaccounts",
+      "companyId"
+    ],
+    [
+      "clientaccounts",
+      "clientId",
+      "users",
+      "_id"
+    ],
+    [
+      "clientaccounts",
+      "companyId",
+      "clientcompanies",
+      "_id"
+    ],
+    [
+      "clientaccounts",
+      "accountTypeId",
+      "accounttypes",
+      "_id"
+    ],
+    [
+      "clientaccounts",
+      "managerId",
+      "users",
+      "_id"
+    ],
+    [
+      "clientaccounts",
+      "_id",
+      "tasks",
+      "client.accountId"
+    ],
+    [
+      "clientaccounts",
+      "_id",
+      "notes",
+      "accountId"
+    ],
+    [
+      "clientaccounts",
+      "_id",
+      "subscriptionevents",
+      "accountId"
+    ],
+    [
+      "tasks",
+      "client.id",
+      "users",
+      "_id"
+    ],
+    [
+      "tasks",
+      "assignee.id",
+      "users",
+      "_id"
+    ],
+    [
+      "tasks",
+      "_id",
+      "approvalrequests",
+      "ref.id"
+    ],
+    [
+      "invoices",
+      "client.id",
+      "users",
+      "_id"
+    ],
+    [
+      "invoices",
+      "_id",
+      "subscriptionevents",
+      "invoiceId"
+    ],
+    [
+      "leads",
+      "assignedTo",
+      "users",
+      "_id"
+    ],
+    [
+      "leads",
+      "_id",
+      "approvalrequests",
+      "ref.id"
+    ],
+    [
+      "supporttickets",
+      "clientId",
+      "users",
+      "_id"
+    ],
+    [
+      "teams",
+      "leadId",
+      "users",
+      "_id"
+    ],
+    [
+      "teams",
+      "memberIds",
+      "users",
+      "_id"
+    ],
+    [
+      "teams",
+      "_id",
+      "scoresnapshots",
+      "scopeId"
+    ],
+    [
+      "pricingplans",
+      "name",
+      "clientaccounts",
+      "plan"
+    ],
+    [
+      "pricingplans",
+      "name",
+      "subscriptionevents",
+      "planName"
+    ],
+    [
+      "approvalrequests",
+      "decidedBy",
+      "users",
+      "_id"
+    ],
+    [
+      "approvalrequests",
+      "requestedBy",
+      "users",
+      "_id"
+    ],
+    [
+      "approvalrequests",
+      "subjectUserId",
+      "users",
+      "_id"
+    ],
+    [
+      "approvalrequests",
+      "departmentId",
+      "departments",
+      "_id"
+    ],
+    [
+      "approvalrequests",
+      "teamId",
+      "teams",
+      "_id"
+    ],
+    [
+      "clientaccounts",
+      "departmentId",
+      "departments",
+      "_id"
+    ],
+    [
+      "clientaccounts",
+      "salesManagerId",
+      "users",
+      "_id"
+    ],
+    [
+      "clientaccounts",
+      "adsManagerId",
+      "users",
+      "_id"
+    ],
+    [
+      "departments",
+      "createdBy",
+      "users",
+      "_id"
+    ],
+    [
+      "flexsellattributions",
+      "fakhriUserId",
+      "users",
+      "_id"
+    ],
+    [
+      "flexsellattributions",
+      "assignedBy",
+      "users",
+      "_id"
+    ],
+    [
+      "invoices",
+      "client.accountId",
+      "clientaccounts",
+      "_id"
+    ],
+    [
+      "jobapplications",
+      "jobId",
+      "jobs",
+      "_id"
+    ],
+    [
+      "kpiassignments",
+      "kpiDefinitionId",
+      "kpidefinitions",
+      "_id"
+    ],
+    [
+      "kpiassignments",
+      "sourceAssignmentId",
+      "kpiassignments",
+      "_id"
+    ],
+    [
+      "kpiassignments",
+      "createdBy",
+      "users",
+      "_id"
+    ],
+    [
+      "kpidefinitions",
+      "createdBy",
+      "users",
+      "_id"
+    ],
+    [
+      "kpiperformancerecords",
+      "kpiDefinitionId",
+      "kpidefinitions",
+      "_id"
+    ],
+    [
+      "kpitargets",
+      "kpiAssignmentId",
+      "kpiassignments",
+      "_id"
+    ],
+    [
+      "kpitargets",
+      "kpiDefinitionId",
+      "kpidefinitions",
+      "_id"
+    ],
+    [
+      "kpitargets",
+      "assignedBy",
+      "users",
+      "_id"
+    ],
+    [
+      "leads",
+      "departmentId",
+      "departments",
+      "_id"
+    ],
+    [
+      "leads",
+      "teamId",
+      "teams",
+      "_id"
+    ],
+    [
+      "leads",
+      "wonDepartmentId",
+      "departments",
+      "_id"
+    ],
+    [
+      "leads",
+      "wonTeamId",
+      "teams",
+      "_id"
+    ],
+    [
+      "leavebalances",
+      "userId",
+      "users",
+      "_id"
+    ],
+    [
+      "metriclibraries",
+      "createdBy",
+      "users",
+      "_id"
+    ],
+    [
+      "notes",
+      "clientId",
+      "users",
+      "_id"
+    ],
+    [
+      "notes",
+      "authorId",
+      "users",
+      "_id"
+    ],
+    [
+      "notes",
+      "accountId",
+      "clientaccounts",
+      "_id"
+    ],
+    [
+      "orgmemberships",
+      "userId",
+      "users",
+      "_id"
+    ],
+    [
+      "orgmemberships",
+      "createdBy",
+      "users",
+      "_id"
+    ],
+    [
+      "platformroles",
+      "createdBy",
+      "users",
+      "_id"
+    ],
+    [
+      "reportingrelations",
+      "subordinateUserId",
+      "users",
+      "_id"
+    ],
+    [
+      "reportingrelations",
+      "managerUserId",
+      "users",
+      "_id"
+    ],
+    [
+      "reportingrelations",
+      "createdBy",
+      "users",
+      "_id"
+    ],
+    [
+      "servicetemplates",
+      "departmentId",
+      "departments",
+      "_id"
+    ],
+    [
+      "servicetemplates",
+      "createdBy",
+      "users",
+      "_id"
+    ],
+    [
+      "subscriptionevents",
+      "clientId",
+      "users",
+      "_id"
+    ],
+    [
+      "subscriptionevents",
+      "accountId",
+      "clientaccounts",
+      "_id"
+    ],
+    [
+      "subscriptionevents",
+      "by",
+      "users",
+      "_id"
+    ],
+    [
+      "subscriptionevents",
+      "decidedBy",
+      "users",
+      "_id"
+    ],
+    [
+      "subscriptionevents",
+      "invoiceId",
+      "invoices",
+      "_id"
+    ],
+    [
+      "tasks",
+      "client.accountId",
+      "clientaccounts",
+      "_id"
+    ],
+    [
+      "tasks",
+      "departmentId",
+      "departments",
+      "_id"
+    ],
+    [
+      "tasks",
+      "teamId",
+      "teams",
+      "_id"
+    ],
+    [
+      "teams",
+      "departmentId",
+      "departments",
+      "_id"
+    ],
+    [
+      "users",
+      "adsManagerId",
+      "users",
+      "_id"
+    ],
+    [
+      "users",
+      "departmentId",
+      "departments",
+      "_id"
+    ],
+    [
+      "users",
+      "managerId",
+      "users",
+      "_id"
+    ],
+    [
+      "users",
+      "salesManagerId",
+      "users",
+      "_id"
+    ]
+  ]
+}

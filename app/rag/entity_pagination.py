@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+import math
+import re
 from typing import Any  # Dynamic MongoDB documents across approved collections
 
 from bson import ObjectId
@@ -10,20 +12,98 @@ from pymongo.database import Database
 from app.config import settings
 from app.models.entities import (
     BatchPageResponse,
+    PaginatedResourceResponse,
+    PaginationMeta,
     RelationshipEdgeSpec,
     RelationshipResult,
     RetrievalCompleteness,
 )
-from app.rag.mongo_catalog import APPROVED_COLLECTIONS
+from app.rag.mongo_catalog import (
+    APPROVED_COLLECTIONS,
+    SENSITIVE_EXCLUDED_COLLECTIONS,
+    SYSTEM_EXCLUDED_COLLECTIONS,
+)
 from app.rag.mongo_serializer import is_sensitive_field, normalize_bson_value
 from app.rag.retriever import ROLE_ACCESS
 
 _logger = logging.getLogger("chatbot.rag.entity_pagination")
+DEFAULT_PAGE_SIZE: int = 20
 MAX_BATCH_SIZE: int = 100
 _MAX_TOTAL_EXACT_COUNT: int = 100000
+_SAFE_SORT_FIELD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,63}$")
+_RESOURCE_ALIASES: dict[str, tuple[str, dict[str, Any]]] = {
+    "clients": ("users", {"role": "client"}),
+    "client": ("users", {"role": "client"}),
+    "employees": ("users", {"role": {"$regex": "^(?!client$).+", "$options": "i"}}),
+    "staff": ("users", {"role": {"$regex": "^(?!client$).+", "$options": "i"}}),
+    "accounts": ("clientaccounts", {}),
+    "account": ("clientaccounts", {}),
+    "task": ("tasks", {}),
+    "invoice": ("invoices", {}),
+    "lead": ("leads", {}),
+    "ticket": ("supporttickets", {}),
+    "tickets": ("supporttickets", {}),
+    "team": ("teams", {}),
+    "company": ("clientcompanies", {}),
+    "companies": ("clientcompanies", {}),
+}
 _CLIENT_SELF_COLLECTIONS: frozenset[str] = frozenset({
     "users", "clientcompanies", "clientaccounts", "subscriptionevents", "supporttickets",
 })
+
+
+def build_pagination_meta(
+    total_records: int,
+    *,
+    page: int | None = None,
+    offset: int = 0,
+    page_size: int = DEFAULT_PAGE_SIZE,
+) -> PaginationMeta:
+    """Computes canonical 1-based pagination metadata without loading extra rows."""
+    safe_total = max(0, int(total_records))
+    safe_size = min(max(int(page_size), 1), MAX_BATCH_SIZE)
+    total_pages = math.ceil(safe_total / safe_size) if safe_total > 0 else 0
+    current_page = max(1, int(page)) if page is not None else (max(0, int(offset)) // safe_size) + 1
+    has_next = total_pages > 0 and current_page < total_pages
+    has_prev = total_pages > 0 and current_page > 1
+    return PaginationMeta(
+        currentPage=current_page,
+        pageSize=safe_size,
+        totalRecords=safe_total,
+        totalPages=total_pages,
+        hasNextPage=has_next,
+        hasPreviousPage=has_prev,
+    )
+
+
+def resolve_offset_and_limit(
+    *,
+    page: int | None = None,
+    offset: int = 0,
+    cursor: str | None = None,
+    limit: int | None = None,
+    batch_size: int = DEFAULT_PAGE_SIZE,
+) -> tuple[int, int]:
+    """Resolves validated (offset, limit) from page/limit or offset/cursor parameters."""
+    raw_size = limit if limit is not None else batch_size
+    clamped_size = min(max(int(raw_size), 1), MAX_BATCH_SIZE)
+    if page is not None:
+        safe_page = max(1, int(page))
+        return (safe_page - 1) * clamped_size, clamped_size
+    if cursor is not None and cursor.isdigit():
+        return max(0, max(int(offset), int(cursor))), clamped_size
+    return max(0, int(offset)), clamped_size
+
+
+def resolve_sort_spec(sort_by: str | None = None, sort_dir: str = "desc") -> list[tuple[str, int]]:
+    """Validates sort field against injection/secrets and appends deterministic _id tie-breaker."""
+    direction = 1 if str(sort_dir or "").strip().lower() == "asc" else -1
+    field_name = (sort_by or "createdAt").strip()
+    if field_name.startswith("$") or not _SAFE_SORT_FIELD_RE.match(field_name) or is_sensitive_field(field_name):
+        raise ValueError(f"Unsupported or unsafe sort field: {field_name!r}")
+    if field_name == "_id":
+        return [("_id", direction)]
+    return [(field_name, direction), ("_id", 1)]
 
 
 def _tenant_id_variants(raw_id: str) -> list[Any]:  # String + optional ObjectId
@@ -144,16 +224,19 @@ def _apply_search_filter(
     """Appends safe case-insensitive text search across common descriptive fields."""
     if not search_filter or not search_filter.strip():
         return base_filter
-    import re  # noqa: PLC0415
 
     pat = {"$regex": re.escape(search_filter.strip()), "$options": "i"}
     search_or = {
         "$or": [
             {"name": pat}, {"title": pat}, {"subject": pat}, {"taskId": pat},
             {"leadCode": pat}, {"invoiceNumber": pat}, {"ticketCode": pat},
+            {"empId": pat}, {"employeeId": pat}, {"email": pat},
+            {"company": pat}, {"clientName": pat}, {"marketplace": pat},
             {"plan": pat}, {"status": pat}, {"stage": pat}, {"content": pat},
         ]
     }
+    if not base_filter:
+        return search_or
     return {"$and": [base_filter, search_or]}
 
 
@@ -174,13 +257,16 @@ def _sorted_batch(
     filt: dict[str, Any],
     offset: int,
     limit: int,
+    sort_by: str | None = None,
+    sort_dir: str = "desc",
 ) -> list[dict[str, Any]]:
     """Fetches a deterministic, stably sorted batch with duplicate-free ObjectId ordering."""
+    sort_spec = resolve_sort_spec(sort_by=sort_by, sort_dir=sort_dir)
     try:
         cur = db[col].find(filt)
         if hasattr(cur, "sort"):
             try:
-                cur = cur.sort([("createdAt", -1), ("_id", 1)])
+                cur = cur.sort(sort_spec)
             except TypeError:
                 cur = cur.sort("_id", 1)
         if hasattr(cur, "max_time_ms"):
@@ -234,9 +320,13 @@ def get_related_records(
     source_docs: list[dict[str, Any]],
     role: str,
     offset: int = 0,
-    batch_size: int = 25,
+    batch_size: int = DEFAULT_PAGE_SIZE,
     search_filter: str | None = None,
     cursor: str | None = None,
+    page: int | None = None,
+    limit: int | None = None,
+    sort_by: str | None = None,
+    sort_dir: str = "desc",
     client_id: str | None = None,
     company_id: str | None = None,
 ) -> tuple[int, list[dict[str, Any]], bool, str | None, bool, str | None]:
@@ -251,10 +341,13 @@ def get_related_records(
     ):
         return 0, [], False, None, False, f"Restricted to {edge.required_access_level} role"
 
-    if cursor is not None and cursor.isdigit():
-        offset = max(offset, int(cursor))
-    offset = max(0, offset)
-    clamped_size = min(max(batch_size, 1), MAX_BATCH_SIZE)
+    eff_offset, clamped_size = resolve_offset_and_limit(
+        page=page,
+        offset=offset,
+        cursor=cursor,
+        limit=limit,
+        batch_size=batch_size,
+    )
 
     base_filter = _build_relation_filter(edge, source_docs)
     if base_filter is None:
@@ -268,12 +361,89 @@ def get_related_records(
 
     filt = _apply_search_filter(scoped_filter, search_filter)
     total = _safe_count(db, edge.target, filt)
-    docs = _sorted_batch(db, edge.target, filt, offset, clamped_size)
+    docs = _sorted_batch(db, edge.target, filt, eff_offset, clamped_size, sort_by=sort_by, sort_dir=sort_dir)
     sanitized = [_sanitize_record(d) for d in docs]
-    next_off = offset + len(sanitized)
+    next_off = eff_offset + len(sanitized)
     has_more = next_off < total and len(sanitized) > 0
     next_cursor = str(next_off) if has_more else None
     return total, sanitized, has_more, next_cursor, True, None
+
+
+def resolve_resource_target(resource: str) -> tuple[str, dict[str, Any]]:
+    """Resolves a REST resource identifier or collection name to (collection_name, base_filter)."""
+    raw = str(resource or "").strip().lower()
+    if raw in _RESOURCE_ALIASES:
+        return _RESOURCE_ALIASES[raw]
+    if raw in APPROVED_COLLECTIONS:
+        return raw, {}
+    if raw in SENSITIVE_EXCLUDED_COLLECTIONS or raw in SYSTEM_EXCLUDED_COLLECTIONS:
+        raise PermissionError(f"Forbidden: Collection {raw!r} is restricted.")
+    raise KeyError(f"Unknown resource: {resource!r}")
+
+
+def query_paginated_collection(
+    db: Database[dict[str, Any]],
+    *,
+    resource: str,
+    role: str,
+    page: int = 1,
+    limit: int = DEFAULT_PAGE_SIZE,
+    search_filter: str | None = None,
+    status_filter: str | None = None,
+    plan_filter: str | None = None,
+    marketplace_filter: str | None = None,
+    department_filter: str | None = None,
+    priority_filter: str | None = None,
+    sort_by: str | None = None,
+    sort_dir: str = "desc",
+    client_id: str | None = None,
+    company_id: str | None = None,
+) -> PaginatedResourceResponse:
+    """Executes DB-level paginated query for GET /api/resource with RBAC, filters, search, and sort."""
+    col_name, alias_filter = resolve_resource_target(resource)
+    spec = APPROVED_COLLECTIONS.get(col_name)
+    if spec is None:
+        raise KeyError(f"Unknown resource: {resource!r}")
+
+    norm_role = role.lower()
+    allowed = ROLE_ACCESS.get(norm_role, [])
+    if norm_role == "client":
+        if not client_id or col_name not in _CLIENT_SELF_COLLECTIONS:
+            raise PermissionError(f"Forbidden: role {role!r} cannot access resource {resource!r}.")
+    elif not allowed or spec.access_level not in allowed:
+        raise PermissionError(f"Forbidden: role {role!r} requires {spec.access_level} access for {resource!r}.")
+
+    clauses: list[dict[str, Any]] = [{"isDeleted": {"$in": [None, False]}}]
+    if alias_filter:
+        clauses.append(alias_filter)
+    for field_name, fval in (
+        ("status", status_filter),
+        ("plan", plan_filter),
+        ("marketplace", marketplace_filter),
+        ("department", department_filter),
+        ("priority", priority_filter),
+    ):
+        if fval and fval.strip():
+            clauses.append({field_name: {"$regex": f"^{re.escape(fval.strip())}$", "$options": "i"}})
+
+    base_filt: dict[str, Any] = clauses[0] if len(clauses) == 1 else {"$and": clauses}
+    scoped_filt = build_tenant_mongo_filter(
+        base_filt, role=norm_role, client_id=client_id, company_id=company_id, collection_name=col_name
+    )
+    if scoped_filt is None:
+        raise PermissionError("Forbidden: tenant isolation constraint denied access.")
+
+    final_filt = _apply_search_filter(scoped_filt, search_filter)
+    offset, clamped_limit = resolve_offset_and_limit(page=page, limit=limit)
+    total = _safe_count(db, col_name, final_filt)
+    docs = _sorted_batch(db, col_name, final_filt, offset, clamped_limit, sort_by=sort_by, sort_dir=sort_dir)
+    sanitized = [_sanitize_record(d) for d in docs]
+    meta = build_pagination_meta(total, page=page, page_size=clamped_limit)
+    return PaginatedResourceResponse(
+        resource=resource.strip().lower(),
+        data=sanitized,
+        pagination=meta,
+    )
 
 
 def verify_completeness(relationships: list[RelationshipResult]) -> RetrievalCompleteness:
@@ -316,7 +486,7 @@ def build_batch_page_response(
     has_more: bool,
     next_cursor: str | None,
 ) -> BatchPageResponse:
-    """Constructs a structured BatchPageResponse with exact progress label."""
+    """Constructs a structured BatchPageResponse with exact progress label and PaginationMeta."""
     start_num = offset + 1 if records else 0
     end_num = offset + len(records)
     label = f"Records {start_num}–{end_num} of {total}" if records else f"Records 0 of {total}"
@@ -335,4 +505,5 @@ def build_batch_page_response(
         batch_label=label,
         complete=(not has_more and end_num >= total),
         records=records,
+        pagination=build_pagination_meta(total, offset=offset, page_size=batch_size),
     )

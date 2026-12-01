@@ -10,30 +10,73 @@ export interface IconProps extends React.SVGProps<SVGSVGElement> {
   title?: string;
 }
 
-/** Custom Fakhri ERP AI brand mark combining geometric F monogram and 4-point AI spark. */
-export const FakhriLogoIcon: React.FC<IconProps> = ({ size = 22, className = "", title, ...props }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    className={className}
-    aria-hidden={!title}
-    {...props}
-  >
-    {title && <title>{title}</title>}
-    <path
-      d="M4.5 6.05A1.55 1.55 0 0 1 6.05 4.5H17.65A1.55 1.55 0 0 1 19.2 6.05A1.55 1.55 0 0 1 17.65 7.6H7.7V10.4H11.15A1.45 1.45 0 0 1 12.6 11.85A1.45 1.45 0 0 1 11.15 13.3H7.7V18A1.6 1.6 0 0 1 6.1 19.6A1.6 1.6 0 0 1 4.5 18V6.05Z"
-      fill="currentColor"
-    />
-    <path
-      d="M16.3 11.1Q16.9 14.7 20.5 15.3Q16.9 15.9 16.3 19.5Q15.7 15.9 12.1 15.3Q15.7 14.7 16.3 11.1Z"
-      fill="currentColor"
-      fillOpacity="0.92"
-    />
-  </svg>
-);
+/** Dynamic ERP AI brand mark combining customizable letter monogram and 4-point AI spark. */
+export const BrandLogoIcon: React.FC<IconProps & { letter?: string }> = ({
+  size = 22,
+  className = "",
+  title,
+  letter = "F",
+  ...props
+}) => {
+  const cleanChar = (letter || "F").trim().slice(0, 1).toUpperCase() || "F";
+  if (cleanChar === "F") {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        className={className}
+        aria-hidden={!title}
+        {...props}
+      >
+        {title && <title>{title}</title>}
+        <path
+          d="M4.5 6.05A1.55 1.55 0 0 1 6.05 4.5H17.65A1.55 1.55 0 0 1 19.2 6.05A1.55 1.55 0 0 1 17.65 7.6H7.7V10.4H11.15A1.45 1.45 0 0 1 12.6 11.85A1.45 1.45 0 0 1 11.15 13.3H7.7V18A1.6 1.6 0 0 1 6.1 19.6A1.6 1.6 0 0 1 4.5 18V6.05Z"
+          fill="currentColor"
+        />
+        <path
+          d="M16.3 11.1Q16.9 14.7 20.5 15.3Q16.9 15.9 16.3 19.5Q15.7 15.9 12.1 15.3Q15.7 14.7 16.3 11.1Z"
+          fill="currentColor"
+          fillOpacity="0.92"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-hidden={!title}
+      {...props}
+    >
+      {title && <title>{title}</title>}
+      <text
+        x="4.5"
+        y="18.2"
+        fill="currentColor"
+        fontFamily="system-ui, -apple-system, sans-serif"
+        fontWeight="800"
+        fontSize="16"
+      >
+        {cleanChar}
+      </text>
+      <path
+        d="M16.3 11.1Q16.9 14.7 20.5 15.3Q16.9 15.9 16.3 19.5Q15.7 15.9 12.1 15.3Q15.7 14.7 16.3 11.1Z"
+        fill="currentColor"
+        fillOpacity="0.92"
+      />
+    </svg>
+  );
+};
+
+/** Primary dynamic workspace brand icon component. */
+export const WorkspaceBrandLogoIcon = BrandLogoIcon;
 
 export const SparklesIcon: React.FC<IconProps> = ({ size = 20, className = "", title, ...props }) => (
   <svg
@@ -705,5 +748,75 @@ export const ChevronDownIcon: React.FC<IconProps> = ({ size = 14, className = ""
   >
     {title && <title>{title}</title>}
     <path d="m6 9 6 6 6-6" />
+  </svg>
+);
+
+/** Sun icon indicating light theme or switching to light mode. */
+export const SunIcon: React.FC<IconProps> = ({ size = 16, className = "", title, ...props }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden={!title}
+    {...props}
+  >
+    {title && <title>{title}</title>}
+    <circle cx="12" cy="12" r="4" />
+    <path d="M12 2v2" />
+    <path d="M12 20v2" />
+    <path d="m4.93 4.93 1.41 1.41" />
+    <path d="m17.66 17.66 1.41 1.41" />
+    <path d="M2 12h2" />
+    <path d="M20 12h2" />
+    <path d="m6.34 17.66-1.41 1.41" />
+    <path d="m19.07 4.93-1.41 1.41" />
+  </svg>
+);
+
+/** Crescent moon icon indicating dark theme or switching to dark mode. */
+export const MoonIcon: React.FC<IconProps> = ({ size = 16, className = "", title, ...props }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden={!title}
+    {...props}
+  >
+    {title && <title>{title}</title>}
+    <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+  </svg>
+);
+
+/** Display monitor icon representing system-synced theme preference. */
+export const MonitorIcon: React.FC<IconProps> = ({ size = 15, className = "", title, ...props }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden={!title}
+    {...props}
+  >
+    {title && <title>{title}</title>}
+    <rect width="20" height="14" x="2" y="3" rx="2" />
+    <line x1="8" x2="16" y1="21" y2="21" />
+    <line x1="12" x2="12" y1="17" y2="21" />
   </svg>
 );

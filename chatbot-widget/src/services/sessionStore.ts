@@ -22,7 +22,7 @@ export type DateGroupLabel =
   | "Previous 30 Days"
   | "Older";
 
-export const STORAGE_KEY = "fakhri_chat_sessions_v1";
+export const STORAGE_KEY = "erp_chat_sessions_v1";
 
 /**
  * Calculates the appropriate date category for an ISO timestamp.

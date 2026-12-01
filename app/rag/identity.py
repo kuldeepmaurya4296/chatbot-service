@@ -16,6 +16,7 @@ _IDENTITY_MAX_SIZE: int = 512
 _IDENTITY_TTL_SECONDS: float = 300.0
 _IDENTITY_CACHE: OrderedDict[str, tuple[float, dict[str, str]]] = OrderedDict()
 _CLIENT_POOL: MongoClient[dict[str, Any]] | None = None
+_CLIENT_POOL_URI: str = ""
 
 
 def invalidate_identity_cache(user_id: str | None = None) -> None:
@@ -30,14 +31,22 @@ def invalidate_identity_cache(user_id: str | None = None) -> None:
 
 def _get_mongo_client() -> MongoClient[dict[str, Any]]:
     """Returns pooled SecondaryPreferred MongoClient configured with short timeout."""
-    global _CLIENT_POOL  # noqa: PLW0603
+    global _CLIENT_POOL, _CLIENT_POOL_URI  # noqa: PLW0603
+    if _CLIENT_POOL is not None and _CLIENT_POOL_URI != settings.mongodb_uri:
+        try:
+            _CLIENT_POOL.close()
+        except Exception:
+            pass
+        _CLIENT_POOL = None
     if _CLIENT_POOL is None:
         _CLIENT_POOL = MongoClient(
             settings.mongodb_uri,
             serverSelectionTimeoutMS=3000,
             connectTimeoutMS=3000,
             read_preference=ReadPreference.SECONDARY_PREFERRED,
+            datetime_conversion="DATETIME_AUTO",
         )
+        _CLIENT_POOL_URI = settings.mongodb_uri
     return _CLIENT_POOL
 
 
@@ -77,6 +86,10 @@ def _lookup_employee(user_id: str, company_id: str | None = None) -> dict[str, s
     if not user:
         return None
     desig = user.get("designation") or user.get("adminRole") or ""
+    from app.rag.db_profile import get_db_profile  # noqa: PLC0415
+
+    prof = get_db_profile()
+    comp_name = prof.company_name if prof.is_live_loaded else "Connected Organization"
     return {
         "user_id": clean_id,
         "name": str(user.get("name", norm_name.title())),
@@ -85,7 +98,7 @@ def _lookup_employee(user_id: str, company_id: str | None = None) -> dict[str, s
         "department": str(user.get("department", "")),
         "email": str(user.get("email", "")),
         "role": str(user.get("role", "employee")),
-        "company": "Fakhri IT Services",
+        "company": comp_name,
     }
 
 
@@ -138,6 +151,16 @@ def _cache_put(key: str, val: dict[str, str], now: float) -> None:
         _IDENTITY_CACHE.popitem(last=False)
 
 
+def _with_access_scope(identity: dict[str, str], role: str) -> dict[str, str]:
+    """Attaches canonical RBAC access scope derived from ROLE_ACCESS cleanly."""
+    from app.rag.retriever import ROLE_ACCESS  # noqa: PLC0415
+
+    enriched = dict(identity)
+    eff_role = str(enriched.get("role") or role).lower()
+    enriched["access_scope"] = ", ".join(ROLE_ACCESS.get(eff_role, ["all"]))
+    return enriched
+
+
 def resolve_user_identity(
     user_id: str,
     role: str,
@@ -156,16 +179,19 @@ def resolve_user_identity(
         _IDENTITY_CACHE.pop(cache_key, None)
 
     fallback_name = user_id.replace("_", " ").replace(".", " ").title()
-    fallback: dict[str, str] = {
-        "user_id": user_id,
-        "name": fallback_name,
-        "role": role,
-        "employee_id": "",
-        "designation": "",
-        "department": "",
-        "email": "",
-        "company": company_id or "",
-    }
+    fallback = _with_access_scope(
+        {
+            "user_id": user_id,
+            "name": fallback_name,
+            "role": role,
+            "employee_id": "",
+            "designation": "",
+            "department": "",
+            "email": "",
+            "company": company_id or "",
+        },
+        role,
+    )
 
     if settings.llm_provider == "mock" or not settings.mongodb_uri:
         _cache_put(cache_key, fallback, now)
@@ -177,7 +203,7 @@ def resolve_user_identity(
             if role == "client"
             else _lookup_employee(user_id, company_id=company_id)
         )
-        identity = result if result else fallback
+        identity = _with_access_scope(result, role) if result else fallback
     except Exception as exc:
         _logger.warning("Failed to lookup user identity (%s)", type(exc).__name__)
         identity = fallback

@@ -27,7 +27,7 @@ def test_employee_never_retrieves_hr_chunks() -> None:
     for query in paraphrased_queries:
         chunks = retrieve(query, role="employee")
         sources = [c.source for c in chunks]
-        assert "hr_benefits.md" not in sources, f"Employee leaked hr_benefits.md on query: {query}"
+        assert "mongo:teammembers" not in sources, f"Employee leaked confidential HR data on query: {query}"
 
 
 def test_expired_token_returns_401() -> None:
@@ -67,19 +67,19 @@ def test_role_in_request_body_is_ignored() -> None:
     }
     resp = client.post("/chat", json=payload, headers=headers)
     assert resp.status_code == 200
-    assert "hr_benefits.md" not in resp.text
+    assert "mongo:teammembers" not in resp.text
 
 
 def test_hr_can_read_both_all_and_hr_docs() -> None:
-    """Verifies that HR role can read both general company docs and confidential HR docs."""
+    """Verifies that HR role can read both general MongoDB docs and confidential HR docs."""
     general_chunks = retrieve("What is the leave policy for paid leaves?", role="hr")
     hr_chunks = retrieve("What are the salary bands for L1 through L3?", role="hr")
 
     general_sources = [c.source for c in general_chunks]
     hr_sources = [c.source for c in hr_chunks]
 
-    assert "employee_handbook.md" in general_sources
-    assert "hr_benefits.md" in hr_sources
+    assert "mongo:leave_policy" in general_sources
+    assert "mongo:teammembers" in hr_sources
 
 
 def test_unknown_role_retriever_logs_warning(caplog: pytest.LogCaptureFixture) -> None:

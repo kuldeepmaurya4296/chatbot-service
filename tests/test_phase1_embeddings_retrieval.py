@@ -255,7 +255,7 @@ def test_exact_invoice_and_order_ids_via_bm25_hybrid(monkeypatch: pytest.MonkeyP
     # Querying exact term 'VPN' with employee role retrieves it via BM25
     chunks = ret_mod.retrieve("VPN GlobalProtect", role="employee", score_threshold=0.80, hybrid_search=True)
     assert len(chunks) > 0
-    assert any("vpn" in c.text.lower() or c.source == "it_policies.md" for c in chunks)
+    assert any("vpn" in c.text.lower() or c.source == "mongo:settings" for c in chunks)
 
 
 def test_hybrid_gating_preserves_task1_fix(monkeypatch: pytest.MonkeyPatch) -> None:

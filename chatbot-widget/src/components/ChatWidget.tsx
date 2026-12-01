@@ -8,6 +8,17 @@ import { streamChatResponse } from "../services/chatService";
 import { generateSessionTitle } from "../services/sessionStore";
 import { MessageList } from "./MessageList";
 import { ChatInput } from "./ChatInput";
+import { SunIcon, MoonIcon } from "./ui/Icons";
+import {
+  type ThemePreference,
+  type ResolvedTheme,
+  detectSystemTheme,
+  getNextToggledTheme,
+  loadThemePreference,
+  resolveEffectiveTheme,
+  saveThemePreference,
+  subscribeToSystemTheme,
+} from "../services/themeManager";
 
 export const ChatWidget: React.FC<ChatWidgetProps> = ({
   apiUrl,
@@ -23,6 +34,9 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   onPendingPromptConsumed,
   onPersistFeedback,
   isTemporary = false,
+  brandName = "Enterprise AI",
+  brandMonogram = "E",
+  companyName = "Enterprise ERP",
 }) => {
   const [isOpen, setIsOpen] = useState(embedded);
   const [messages, setMessages] = useState<UIMessage[]>(initialMessages);
@@ -31,6 +45,17 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   const sessionIdRef = useRef<string | undefined>(propSessionId);
   const [isStreaming, setIsStreaming] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const [themePref, setThemePref] = useState<ThemePreference>(() => loadThemePreference());
+  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(() => detectSystemTheme());
+  const resolvedTheme = resolveEffectiveTheme(themePref, systemTheme);
+
+  useEffect(() => subscribeToSystemTheme(setSystemTheme), []);
+
+  const handleToggleFloatingTheme = () => {
+    const next = getNextToggledTheme(resolvedTheme);
+    setThemePref(next);
+    saveThemePreference(next);
+  };
 
   // Sync backend session ID if updated externally without clobbering active messages mid-stream
   useEffect(() => {
@@ -150,12 +175,18 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
             )
           );
         },
-        onDone: (sources) => {
+        onDone: (sources, meta) => {
           updateMessages(
             (prev) =>
               prev.map((msg) =>
                 msg.id === assistantMsgId
-                  ? { ...msg, isStreaming: false, sources }
+                  ? {
+                      ...msg,
+                      isStreaming: false,
+                      sources,
+                      truncated: meta?.truncated,
+                      continuationAvailable: meta?.continuationAvailable,
+                    }
                   : msg
               ),
             true
@@ -238,12 +269,18 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
             )
           );
         },
-        onDone: (sources) => {
+        onDone: (sources, meta) => {
           updateMessages(
             (prev) =>
               prev.map((msg) =>
                 msg.id === newAssistantMsgId
-                  ? { ...msg, isStreaming: false, sources }
+                  ? {
+                      ...msg,
+                      isStreaming: false,
+                      sources,
+                      truncated: meta?.truncated,
+                      continuationAvailable: meta?.continuationAvailable,
+                    }
                   : msg
               ),
             true
@@ -281,31 +318,33 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
             messages.length === 0 ? "is-empty" : "has-messages"
           }`}
           role="region"
-          aria-label="Fakhri AI Assistant Conversation"
+          aria-label={`${brandName} Assistant Conversation`}
         >
           <MessageList
             messages={messages}
             activeRole={activePersonaRole}
             activePersonaName={activePersonaName}
+            brandName={brandName}
+            brandMonogram={brandMonogram}
             isTemporary={isTemporary}
             onFeedback={onPersistFeedback ? handleFeedback : undefined}
             onSelectPrompt={handleSend}
             onRetry={handleRetry}
             onRegenerate={handleRegenerate}
           />
-          <ChatInput onSend={handleSend} onStop={handleStop} isStreaming={isStreaming} />
+          <ChatInput onSend={handleSend} onStop={handleStop} isStreaming={isStreaming} brandName={brandName} />
         </section>
       </div>
     );
   }
 
   return (
-    <div className="chat-widget-root">
+    <div className="chat-widget-root" data-theme={resolvedTheme}>
       {isOpen && (
         <section
           className="chat-panel"
           role="dialog"
-          aria-label="Fakhri AI Assistant"
+          aria-label={`${brandName} Assistant`}
           aria-modal="true"
         >
           <header className="chat-header">
@@ -315,15 +354,24 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
               </div>
               <div className="chat-header-meta">
                 <div className="chat-header-title-row">
-                  <h2 className="chat-header-title">Fakhri AI</h2>
-                  <span className="chat-model-pill">Enterprise 4o</span>
+                  <h2 className="chat-header-title">{brandName}</h2>
+                  <span className="chat-model-pill">Enterprise</span>
                 </div>
                 <span className="chat-online-badge">
-                  <span className="chat-online-dot" /> Online • Fakhri IT 2.0
+                  <span className="chat-online-dot" /> Online • {companyName}
                 </span>
               </div>
             </div>
             <div className="chat-header-actions">
+              <button
+                type="button"
+                className="chat-header-action-btn"
+                onClick={handleToggleFloatingTheme}
+                aria-label={resolvedTheme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+                title={resolvedTheme === "dark" ? "Light Mode" : "Dark Mode"}
+              >
+                {resolvedTheme === "dark" ? <SunIcon size={14} /> : <MoonIcon size={14} />}
+              </button>
               <button
                 type="button"
                 className="chat-header-action-btn chat-new-chat-btn"

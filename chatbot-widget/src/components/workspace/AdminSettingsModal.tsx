@@ -15,6 +15,7 @@ import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import type { PersonaInfo, RoleType, HealthTelemetry } from "./WorkspaceShell";
+import type { WorkspaceInfo } from "../../services/workspaceService";
 
 export interface AdminSettingsModalProps {
   isOpen: boolean;
@@ -29,11 +30,15 @@ export interface AdminSettingsModalProps {
   detectedRole: { role?: string; sub?: string; exp?: number } | null;
   activeTokenClaims?: { role?: string; sub?: string; exp?: number } | null;
   healthInfo?: HealthTelemetry;
+  workspaceInfo?: WorkspaceInfo | null;
   isSyncing: boolean;
   syncStatus: string | null;
   lastSyncTime: string | null;
   lastSyncChunks: number | null;
   onSyncMongo: () => Promise<void>;
+  isSwitchingDb?: boolean;
+  switchDbStatus?: string | null;
+  onSwitchDatabase?: (mongodbUri: string, mongodbDbName?: string) => Promise<void>;
   roleLabels: Record<RoleType, PersonaInfo>;
   enableDevAuth?: boolean;
 }
@@ -51,11 +56,15 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   detectedRole,
   activeTokenClaims,
   healthInfo,
+  workspaceInfo = null,
   isSyncing,
   syncStatus,
   lastSyncTime,
   lastSyncChunks,
   onSyncMongo,
+  isSwitchingDb = false,
+  switchDbStatus = null,
+  onSwitchDatabase,
   roleLabels,
   enableDevAuth = false,
 }) => {
@@ -64,6 +73,8 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   );
   const effectiveTab = enableDevAuth ? activeTab : "sync";
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [newDbUri, setNewDbUri] = useState("");
+  const [newDbName, setNewDbName] = useState("");
 
   if (!isOpen) return null;
 
@@ -327,10 +338,20 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                 </span>
               </div>
               <div className="fkh-kb-status-row">
-                <span className="fkh-kb-key">Last Sync Delta:</span>
+                <span className="fkh-kb-key">Active Database / Company:</span>
+                <span className="fkh-kb-val">
+                  {workspaceInfo?.database_name
+                    ? `${workspaceInfo.database_name} (${workspaceInfo.company_name})`
+                    : workspaceInfo?.company_name || "Default Configured DB"}
+                </span>
+              </div>
+              <div className="fkh-kb-status-row">
+                <span className="fkh-kb-key">Indexed Vector Memory:</span>
                 <span className="fkh-kb-val">
                   {lastSyncChunks !== null && lastSyncChunks !== undefined
-                    ? `${lastSyncChunks} chunks upserted`
+                    ? `${lastSyncChunks.toLocaleString()} chunks synced`
+                    : workspaceInfo?.indexed_chunks
+                    ? `${workspaceInfo.indexed_chunks.toLocaleString()} live chunks indexed`
                     : "Run on-demand sync to verify live status"}
                 </span>
               </div>
@@ -357,7 +378,7 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
             {activeRole !== "super-admin" && activeRole !== "founder" && (
               <div className="fkh-settings-alert-banner">
                 <span>
-                  Note: Backend enforces Admin/Founder-only access on POST /sync/mongo. Non-admin roles will receive HTTP 403 Forbidden.
+                  Note: Backend enforces Admin/Founder-only access on POST /sync/mongo and POST /sync/switch-database. Non-admin roles will receive HTTP 403 Forbidden.
                 </span>
               </div>
             )}
@@ -367,13 +388,58 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                 variant="primary"
                 size="md"
                 onClick={onSyncMongo}
-                disabled={isSyncing}
+                disabled={isSyncing || isSwitchingDb}
               >
                 <RefreshCwIcon size={14} className={isSyncing ? "fkh-spin" : ""} />
                 <span>{isSyncing ? "Synchronizing MongoDB Atlas..." : "Sync MongoDB Collections"}</span>
               </Button>
               {syncStatus && <p className="fkh-sync-feedback">{syncStatus}</p>}
             </div>
+
+            {onSwitchDatabase && (
+              <div className="fkh-jwt-input-box" style={{ marginTop: "14px", paddingTop: "12px", borderTop: "1px solid var(--fkh-border-default)" }}>
+                <span className="fkh-section-heading">Switch Database URL (Wipe Previous &amp; Re-Train)</span>
+                <p className="fkh-section-subtext" style={{ margin: "2px 0 6px" }}>
+                  Paste a new MongoDB connection URL below. The system verifies connectivity, completely wipes the previous vector store &amp; caches, auto-discovers all collections with RBAC, and re-trains on the new database.
+                </p>
+                <label htmlFor="fkh-switch-db-uri" className="fkh-form-label">
+                  New MongoDB Connection URI:
+                </label>
+                <input
+                  id="fkh-switch-db-uri"
+                  type="password"
+                  className="fkh-jwt-textarea"
+                  placeholder="mongodb+srv://user:password@cluster.mongodb.net/new_db_name"
+                  value={newDbUri}
+                  onChange={(e) => setNewDbUri(e.target.value)}
+                  disabled={isSwitchingDb || isSyncing}
+                />
+                <label htmlFor="fkh-switch-db-name" className="fkh-form-label">
+                  Database Name (optional — auto-detected from URL):
+                </label>
+                <input
+                  id="fkh-switch-db-name"
+                  type="text"
+                  className="fkh-jwt-textarea"
+                  placeholder="Leave blank to extract from URL path"
+                  value={newDbName}
+                  onChange={(e) => setNewDbName(e.target.value)}
+                  disabled={isSwitchingDb || isSyncing}
+                />
+                <div className="fkh-sync-action-box" style={{ marginTop: "6px" }}>
+                  <Button
+                    variant="primary"
+                    size="md"
+                    onClick={() => void onSwitchDatabase(newDbUri, newDbName || undefined)}
+                    disabled={isSwitchingDb || isSyncing || !newDbUri.trim()}
+                  >
+                    <DatabaseIcon size={14} className={isSwitchingDb ? "fkh-spin" : ""} />
+                    <span>{isSwitchingDb ? "Wiping Old Data & Re-Training New DB..." : "Connect, Wipe & Re-Train New DB"}</span>
+                  </Button>
+                  {switchDbStatus && <p className="fkh-sync-feedback">{switchDbStatus}</p>}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

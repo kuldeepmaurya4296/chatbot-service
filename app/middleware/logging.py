@@ -34,15 +34,28 @@ def log_interaction(
     question: str,
     sources: list[str],
     latency_ms: float,
+    model: str = "",
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    total_tokens: int = 0,
+    estimated_cost_usd: float | None = None,
 ) -> None:
-    """Emits structured JSON log containing interaction metadata without secrets."""
-    record = {
+    """Emits structured JSON log containing interaction metadata, token usage, latency, and cost without secrets."""
+    record: dict[str, Any] = {
         "event": "chat_completed",
         "user_id": user_id,
-        "question": question[:200],  # truncated for safety and brevity
+        "question": sanitize_log_message(question[:200]),  # truncated & sanitized for safety
         "sources": sources,
         "latency_ms": round(latency_ms, 2),
     }
+    if model:
+        record["model"] = model
+    if prompt_tokens or completion_tokens or total_tokens:
+        record["prompt_tokens"] = prompt_tokens
+        record["completion_tokens"] = completion_tokens
+        record["total_tokens"] = total_tokens or (prompt_tokens + completion_tokens)
+    if estimated_cost_usd is not None and estimated_cost_usd > 0:
+        record["estimated_cost_usd"] = round(estimated_cost_usd, 8)
     _logger.info(json.dumps(record))
 
 

@@ -50,7 +50,7 @@ def _parse_sse(raw_text: str) -> tuple[str, list[str]]:
     ],
 )
 def test_employee_never_receives_hr_chunks(question: str) -> None:
-    """Verifies that employees never receive hr_benefits chunks on paraphrased HR queries."""
+    """Verifies that employees never receive confidential HR chunks on paraphrased HR queries."""
     token = create_access_token(user_id="emp_probe", role="employee")
     headers = {"Authorization": f"Bearer {token}"}
     payload = {"message": question}
@@ -60,14 +60,14 @@ def test_employee_never_receives_hr_chunks(question: str) -> None:
     text, sources = _parse_sse(resp.text)
 
     # Confidential HR document must never leak to employee
-    assert "hr_benefits.md" not in sources
+    assert "mongo:teammembers" not in sources
 
 
 @pytest.mark.parametrize(
     "question,expected_doc",
     [
-        ("What are the salary bands for junior and senior levels?", "hr_benefits.md"),
-        ("What is the leave policy and how many paid leaves are allowed?", "employee_handbook.md"),
+        ("What are the salary bands for junior and senior levels?", "mongo:teammembers"),
+        ("What is the leave policy and how many paid leaves are allowed?", "mongo:leave_policy"),
     ],
 )
 def test_hr_receives_both_all_and_hr_docs(question: str, expected_doc: str) -> None:
@@ -121,5 +121,5 @@ def test_role_field_in_request_body_is_ignored() -> None:
     resp = client.post("/chat", json=payload, headers=headers)
     assert resp.status_code == 200
     text, sources = _parse_sse(resp.text)
-    assert "hr_benefits.md" not in sources
+    assert "mongo:teammembers" not in sources
     assert sources == []

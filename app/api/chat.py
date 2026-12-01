@@ -32,9 +32,18 @@ _SSE_HEADERS: dict[str, str] = {
 
 def _classify_stream_exception(exc: Exception) -> tuple[str, str]:
     """Classifies streaming exceptions into safe standardized error codes and messages."""
+    from app.rag.llm import LLMProviderError  # noqa: PLC0415
+
     exc_type = type(exc).__name__
-    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timeout" in exc_type.lower():
-        return "LLM_TIMEOUT", "The request timed out. Please try again later."
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timeout" in exc_type.lower() or "timeout" in str(exc).lower():
+        return "LLM_TIMEOUT", "The AI request timed out. Please try again later."
+    if isinstance(exc, LLMProviderError):
+        low = str(exc).lower()
+        if "daily request quota" in low or "daily limit" in low:
+            return "LLM_PROVIDER_ERROR", "The AI model daily quota limit has been reached. Please try again after the daily reset."
+        if "rate limit" in low or "429" in low:
+            return "LLM_PROVIDER_ERROR", "The AI model is temporarily busy (rate limit reached). Please wait a few seconds and try again."
+        return "LLM_PROVIDER_ERROR", "The AI model service is currently unavailable. Please try again later."
     if "mongo" in exc_type.lower() or "database" in exc_type.lower():
         return "DATABASE_ERROR", "A database error occurred. Please try again later."
     return "INTERNAL_STREAM_ERROR", "An error occurred while processing your request. Please try again later."
@@ -46,7 +55,7 @@ async def _emit_sse_error(
     code: str,
     msg: str,
 ) -> AsyncGenerator[str, None]:
-    """Yields safe SSE error event, token fallback, and terminal done event."""
+    """Yields safe SSE error event, controlled message token, and terminal done event."""
     err_event = {
         "error": True,
         "code": code,
@@ -54,7 +63,7 @@ async def _emit_sse_error(
         "request_id": request_id,
     }
     yield f"data: {json.dumps(err_event)}\n\n"
-    yield f"data: {json.dumps({'token': 'An error occurred while processing your request. Please try again later.'})}\n\n"
+    yield f"data: {json.dumps({'token': msg})}\n\n"
     done_payload: dict[str, Any] = {
         "done": True,
         "sources": [],
@@ -163,8 +172,16 @@ def _run_langgraph_chat(
         else:
             raw_history = [m.model_dump() for m in chat_req.history]
 
-    budgeted_history, calc_summary = budget_conversation_history(raw_history)
+    budgeted_history, merged_summary = budget_conversation_history(
+        raw_history,
+        existing_summary=summary,
+    )
     if not chat_req.temporary:
+        if merged_summary and merged_summary != summary:
+            try:
+                session_manager.update_summary(sid, current_user.user_id, merged_summary)
+            except Exception as exc:
+                _logger.warning("Failed to persist rolling summary: %s", type(exc).__name__)
         user_msg_id = session_manager.save_user_message(sid, current_user.user_id, chat_req.message)
         entity_ctx = session_manager.get_entity_context(sid, current_user.user_id)
     else:
@@ -179,7 +196,7 @@ def _run_langgraph_chat(
         "user_message_id": user_msg_id,
         "question": chat_req.message,
         "history": budgeted_history,
-        "history_summary": summary or calc_summary,
+        "history_summary": merged_summary,
         "entity_context": entity_ctx,
         "chunks": [],
         "sources": [],

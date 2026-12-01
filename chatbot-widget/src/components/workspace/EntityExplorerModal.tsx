@@ -2,10 +2,17 @@
  * Fakhri ERP AI — Dynamic Entity Intelligence & Relationship Explorer Modal
  * Displays entity overview, multi-hop relationship tree, mapping fields, paginated records, and CSV/JSON export.
  */
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { DatabaseIcon, SearchIcon, XIcon, ShieldCheckIcon } from "../ui/Icons";
 import { IconButton } from "../ui/IconButton";
 import { Badge } from "../ui/Badge";
+import { LoadMoreControl } from "../ui/LoadMoreControl";
+import { usePagination } from "../../hooks/usePagination";
+import {
+  DEFAULT_PAGE_SIZE,
+  mergeUniqueRecords,
+  type PaginatedQueryParams,
+} from "../../services/paginationController.ts";
 import {
   EntityDetailsPayload,
   EntityIdentityItem,
@@ -13,23 +20,36 @@ import {
   searchEntities,
   getEntityDetails,
   getEntityRecordsBatch,
+  fetchPaginatedResource,
   downloadEntityExport,
 } from "../../services/entityService";
+
+import type { DirectoryResourceTab, QuickEntityHint } from "../../services/workspaceService";
 
 export interface EntityExplorerModalProps {
   isOpen: boolean;
   apiUrl: string;
   authToken: string;
   activeRole: string;
+  quickEntities?: QuickEntityHint[];
+  directoryResources?: DirectoryResourceTab[];
   onClose: () => void;
   onAskInChat: (promptText: string) => void;
 }
 
-const QUICK_ENTITY_CHIPS = [
-  { label: "Amazon (Marketplace)", query: "Amazon" },
-  { label: "Nishu Sarathe (Staff)", query: "Nishu Sarathe" },
-  { label: "TSK-812 (Task)", query: "TSK-812" },
-  { label: "Sales Dept (DEP-SALES)", query: "DEP-SALES" },
+const DEFAULT_QUICK_CHIPS: QuickEntityHint[] = [
+  { label: "Active Staff", query: "employee" },
+  { label: "Open Tasks", query: "TSK" },
+  { label: "Departments", query: "department" },
+];
+
+const DEFAULT_DIRECTORY_RESOURCES: DirectoryResourceTab[] = [
+  { id: "clients", label: "Clients" },
+  { id: "employees", label: "Employees" },
+  { id: "clientaccounts", label: "Client Accounts" },
+  { id: "tasks", label: "Tasks" },
+  { id: "leads", label: "Leads" },
+  { id: "invoices", label: "Invoices" },
 ];
 
 export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
@@ -37,9 +57,19 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
   apiUrl,
   authToken,
   activeRole,
+  quickEntities,
+  directoryResources,
   onClose,
   onAskInChat,
 }) => {
+  const activeQuickChips = quickEntities && quickEntities.length > 0 ? quickEntities : DEFAULT_QUICK_CHIPS;
+  const activeResources = directoryResources && directoryResources.length > 0 ? directoryResources : DEFAULT_DIRECTORY_RESOURCES;
+  const [explorerMode, setExplorerMode] = useState<"graph" | "directory">("graph");
+  const [selectedResource, setSelectedResource] = useState<string>("clients");
+  const [dirSearchInput, setDirSearchInput] = useState("");
+  const [dirStatusFilter, setDirStatusFilter] = useState("");
+  const [dirSortKey, setDirSortKey] = useState("createdAt:desc");
+
   const [query, setQuery] = useState("");
   const [entityTypeFilter, setEntityTypeFilter] = useState("");
   const [loading, setLoading] = useState(false);
@@ -48,9 +78,45 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
   const [details, setDetails] = useState<EntityDetailsPayload | null>(null);
   const [expandedRel, setExpandedRel] = useState<string | null>(null);
   const [relFilterMap, setRelFilterMap] = useState<Record<string, string>>({});
+  const [relSortMap, setRelSortMap] = useState<Record<string, string>>({});
   const [relLoadingMap, setRelLoadingMap] = useState<Record<string, boolean>>({});
+  const [relErrorMap, setRelErrorMap] = useState<Record<string, string | null>>({});
   const [exporting, setExporting] = useState<"csv" | "json" | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const relInFlightRef = useRef<Record<string, boolean>>({});
+  const relGenRef = useRef<Record<string, number>>({});
+
+  const isClientBlocked = activeRole === "client" || !authToken;
+
+  const resourceFetcher = useCallback(
+    (params: PaginatedQueryParams) =>
+      fetchPaginatedResource<Record<string, unknown>>(
+        apiUrl,
+        authToken,
+        selectedResource,
+        params
+      ),
+    [apiUrl, authToken, selectedResource]
+  );
+
+  const directoryPagination = usePagination<Record<string, unknown>>({
+    fetcher: resourceFetcher,
+    initialLimit: DEFAULT_PAGE_SIZE,
+    initialSortBy: "createdAt",
+    initialSortDir: "desc",
+  });
+
+  useEffect(() => {
+    if (isOpen && explorerMode === "directory" && !isClientBlocked) {
+      const [sortBy, dir] = dirSortKey.split(":");
+      void directoryPagination.fetchInitial({
+        q: dirSearchInput,
+        status: dirStatusFilter,
+        sortBy: sortBy || "createdAt",
+        sortDir: dir === "asc" ? "asc" : "desc",
+      });
+    }
+  }, [isOpen, explorerMode, selectedResource, isClientBlocked]);
 
   useEffect(() => {
     if (isOpen) {
@@ -59,8 +125,6 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
   }, [isOpen]);
 
   if (!isOpen) return null;
-
-  const isClientBlocked = activeRole === "client" || !authToken;
 
   const handleSearchOrResolve = async (targetQuery?: string, explicitType?: string) => {
     const q = (targetQuery ?? query).trim();
@@ -84,12 +148,23 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
     }
   };
 
+  const parseSortOption = (raw: string): { sortBy: string; sortDir: "asc" | "desc" } => {
+    const [sb, sd] = (raw || "createdAt:desc").split(":");
+    return { sortBy: sb || "createdAt", sortDir: sd === "asc" ? "asc" : "desc" };
+  };
+
   const handleLoadNextBatch = async (rel: RelationshipItem) => {
-    if (!details?.entity) return;
+    if (!details?.entity || !rel.has_more) return;
     const key = rel.relation_name;
+    if (relInFlightRef.current[key] || relLoadingMap[key]) return;
+    relInFlightRef.current[key] = true;
+    const reqGen = relGenRef.current[key] || 0;
+
     setRelLoadingMap((prev) => ({ ...prev, [key]: true }));
+    setRelErrorMap((prev) => ({ ...prev, [key]: null }));
     try {
       const filterText = relFilterMap[key] || "";
+      const { sortBy, sortDir } = parseSortOption(relSortMap[key] || "createdAt:desc");
       const nextPage = await getEntityRecordsBatch(
         apiUrl,
         authToken,
@@ -98,29 +173,25 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
         {
           offset: rel.records.length,
           cursor: rel.next_cursor ?? undefined,
-          batchSize: 25,
+          batchSize: DEFAULT_PAGE_SIZE,
           q: filterText,
+          sortBy,
+          sortDir,
           entityType: details.entity.type,
         }
       );
+      if ((relGenRef.current[key] || 0) !== reqGen) return;
+
       setDetails((prev) => {
         if (!prev) return prev;
         const updatedRels = prev.relationships.map((item) => {
           if (item.relation_name !== key) return item;
-          const seen = new Set(item.records.map((r) => String(r._id ?? "")));
-          const merged = [...item.records];
-          for (const rec of nextPage.records) {
-            const rid = String(rec._id ?? "");
-            if (!rid || !seen.has(rid)) {
-              if (rid) seen.add(rid);
-              merged.push(rec);
-            }
-          }
+          const merged = mergeUniqueRecords(item.records, nextPage.records);
           return {
             ...item,
             total_records: nextPage.total_records,
             retrieved_records: merged.length,
-            has_more: nextPage.has_more,
+            has_more: nextPage.has_more && nextPage.records.length > 0 && merged.length < nextPage.total_records,
             next_cursor: nextPage.next_cursor,
             records: merged,
           };
@@ -141,46 +212,82 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
         };
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to load batch.");
+      if ((relGenRef.current[key] || 0) !== reqGen) return;
+      // Preserve loaded records intact while surfacing retryable per-relation error.
+      setRelErrorMap((prev) => ({
+        ...prev,
+        [key]: err instanceof Error ? err.message : "Failed to load next batch.",
+      }));
     } finally {
+      relInFlightRef.current[key] = false;
       setRelLoadingMap((prev) => ({ ...prev, [key]: false }));
     }
   };
 
-  const handleFilterRelation = async (rel: RelationshipItem, text: string) => {
-    setRelFilterMap((prev) => ({ ...prev, [rel.relation_name]: text }));
+  const handleQueryOrSortRelation = async (
+    rel: RelationshipItem,
+    text: string,
+    sortRaw: string
+  ) => {
+    const key = rel.relation_name;
+    const reqGen = (relGenRef.current[key] || 0) + 1;
+    relGenRef.current[key] = reqGen;
+    relInFlightRef.current[key] = false;
+
+    setRelFilterMap((prev) => ({ ...prev, [key]: text }));
+    setRelSortMap((prev) => ({ ...prev, [key]: sortRaw }));
     if (!details?.entity) return;
-    setRelLoadingMap((prev) => ({ ...prev, [rel.relation_name]: true }));
+
+    setRelLoadingMap((prev) => ({ ...prev, [key]: true }));
+    setRelErrorMap((prev) => ({ ...prev, [key]: null }));
     try {
+      const { sortBy, sortDir } = parseSortOption(sortRaw);
       const filteredPage = await getEntityRecordsBatch(
         apiUrl,
         authToken,
         details.entity.id,
-        rel.relation_name,
-        { offset: 0, batchSize: 25, q: text, entityType: details.entity.type }
+        key,
+        {
+          page: 1,
+          offset: 0,
+          batchSize: DEFAULT_PAGE_SIZE,
+          q: text,
+          sortBy,
+          sortDir,
+          entityType: details.entity.type,
+        }
       );
+      if ((relGenRef.current[key] || 0) !== reqGen) return;
+
+      const deduped = mergeUniqueRecords([], filteredPage.records);
       setDetails((prev) => {
         if (!prev) return prev;
         return {
           ...prev,
           relationships: prev.relationships.map((item) =>
-            item.relation_name === rel.relation_name
+            item.relation_name === key
               ? {
                   ...item,
                   total_records: filteredPage.total_records,
-                  retrieved_records: filteredPage.records.length,
-                  has_more: filteredPage.has_more,
+                  retrieved_records: deduped.length,
+                  has_more: filteredPage.has_more && deduped.length < filteredPage.total_records,
                   next_cursor: filteredPage.next_cursor,
-                  records: filteredPage.records,
+                  records: deduped,
                 }
               : item
           ),
         };
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to filter records.");
+      if ((relGenRef.current[key] || 0) !== reqGen) return;
+      setRelErrorMap((prev) => ({
+        ...prev,
+        [key]: err instanceof Error ? err.message : "Failed to filter records.",
+      }));
     } finally {
-      setRelLoadingMap((prev) => ({ ...prev, [rel.relation_name]: false }));
+      if ((relGenRef.current[key] || 0) === reqGen) {
+        setRelLoadingMap((prev) => ({ ...prev, [key]: false }));
+      }
     }
   };
 
@@ -203,6 +310,15 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
     return String(val).slice(0, 80);
   };
 
+  const extractTableColumns = (rows: Array<Record<string, unknown>>): string[] => {
+    if (rows.length === 0) return [];
+    return Object.keys(rows[0])
+      .filter((k) => !["_id", "__v", "updates", "messages", "evidence"].includes(k))
+      .slice(0, 6);
+  };
+
+  const dirCols = extractTableColumns(directoryPagination.items);
+
   return (
     <div className="fkh-modal-backdrop" onClick={onClose}>
       <div
@@ -223,59 +339,150 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
             <IconButton icon={<XIcon size={16} />} title="Close Explorer" aria-label="Close Explorer" onClick={onClose} size="sm" />
           </div>
 
-          <form
-            className="fkh-entity-search-bar"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleSearchOrResolve();
-            }}
-          >
-            <SearchIcon size={16} className="fkh-search-icon" />
-            <input
-              ref={inputRef}
-              type="text"
-              className="fkh-search-input-field"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search any entity name, ID, code (e.g. Amazon, Nishu Sarathe, TSK-812, FISIPL...)"
-              aria-label="Search entity identifier"
-            />
-            <select
-              className="fkh-entity-type-select"
-              value={entityTypeFilter}
-              onChange={(e) => setEntityTypeFilter(e.target.value)}
-              aria-label="Filter entity type"
+          <div className="fkh-entity-mode-tabs" role="tablist" aria-label="Explorer modes">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={explorerMode === "graph"}
+              className={`fkh-entity-mode-tab ${explorerMode === "graph" ? "is-active" : ""}`}
+              onClick={() => setExplorerMode("graph")}
             >
-              <option value="">All Types</option>
-              <option value="Client">Client</option>
-              <option value="Employee">Employee</option>
-              <option value="AccountType">Marketplace</option>
-              <option value="Department">Department</option>
-              <option value="PricingPlan">Pricing Plan</option>
-              <option value="Team">Team</option>
-              <option value="Task">Task</option>
-              <option value="Lead">Lead</option>
-            </select>
-            <button type="submit" className="fkh-entity-primary-btn" disabled={loading || isClientBlocked}>
-              {loading ? "Discovering..." : "Explore"}
+              Entity Relationship Graph
             </button>
-          </form>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={explorerMode === "directory"}
+              className={`fkh-entity-mode-tab ${explorerMode === "directory" ? "is-active" : ""}`}
+              onClick={() => setExplorerMode("directory")}
+            >
+              Browse Records Directory (20/page)
+            </button>
+          </div>
 
-          <div className="fkh-entity-quick-chips">
-            {QUICK_ENTITY_CHIPS.map((chip) => (
-              <button
-                key={chip.query}
-                type="button"
-                className="fkh-entity-chip"
-                onClick={() => {
-                  setQuery(chip.query);
-                  void handleSearchOrResolve(chip.query);
+          {explorerMode === "graph" ? (
+            <>
+              <form
+                className="fkh-entity-search-bar"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSearchOrResolve();
                 }}
               >
-                {chip.label}
-              </button>
-            ))}
-          </div>
+                <SearchIcon size={16} className="fkh-search-icon" />
+                <input
+                  ref={inputRef}
+                  type="text"
+                  className="fkh-search-input-field"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search any entity name, ID, code, or email from connected DB..."
+                  aria-label="Search entity identifier"
+                />
+                <select
+                  className="fkh-entity-type-select"
+                  value={entityTypeFilter}
+                  onChange={(e) => setEntityTypeFilter(e.target.value)}
+                  aria-label="Filter entity type"
+                >
+                  <option value="">All Types</option>
+                  <option value="Client">Client</option>
+                  <option value="Employee">Employee</option>
+                  <option value="AccountType">Marketplace</option>
+                  <option value="Department">Department</option>
+                  <option value="PricingPlan">Pricing Plan</option>
+                  <option value="Team">Team</option>
+                  <option value="Task">Task</option>
+                  <option value="Lead">Lead</option>
+                </select>
+                <button type="submit" className="fkh-entity-primary-btn" disabled={loading || isClientBlocked}>
+                  {loading ? "Discovering..." : "Explore"}
+                </button>
+              </form>
+
+              <div className="fkh-entity-quick-chips">
+                {activeQuickChips.map((chip) => (
+                  <button
+                    key={chip.query}
+                    type="button"
+                    className="fkh-entity-chip"
+                    onClick={() => {
+                      setQuery(chip.query);
+                      void handleSearchOrResolve(chip.query);
+                    }}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <form
+              className="fkh-entity-search-bar"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void directoryPagination.setSearch(dirSearchInput);
+              }}
+            >
+              <select
+                className="fkh-entity-type-select"
+                value={selectedResource}
+                onChange={(e) => setSelectedResource(e.target.value)}
+                aria-label="Select database collection"
+              >
+                {activeResources.map((res) => (
+                  <option key={res.id} value={res.id}>{res.label}</option>
+                ))}
+              </select>
+              <SearchIcon size={16} className="fkh-search-icon" />
+              <input
+                type="text"
+                className="fkh-search-input-field"
+                value={dirSearchInput}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDirSearchInput(val);
+                  void directoryPagination.setSearch(val);
+                }}
+                placeholder={`Search ${selectedResource}...`}
+                aria-label="Search directory records"
+              />
+              <select
+                className="fkh-entity-type-select"
+                value={dirStatusFilter}
+                onChange={(e) => {
+                  const st = e.target.value;
+                  setDirStatusFilter(st);
+                  void directoryPagination.setFilter({ status: st });
+                }}
+                aria-label="Filter record status"
+              >
+                <option value="">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="pending">Pending</option>
+                <option value="completed">Completed</option>
+                <option value="inactive">Inactive</option>
+                <option value="paid">Paid</option>
+              </select>
+              <select
+                className="fkh-entity-type-select"
+                value={dirSortKey}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDirSortKey(val);
+                  const { sortBy, sortDir } = parseSortOption(val);
+                  void directoryPagination.setSort(sortBy, sortDir);
+                }}
+                aria-label="Sort directory records"
+              >
+                <option value="createdAt:desc">Newest First</option>
+                <option value="createdAt:asc">Oldest First</option>
+                <option value="name:asc">Name A–Z</option>
+                <option value="name:desc">Name Z–A</option>
+                <option value="status:asc">Status A–Z</option>
+              </select>
+            </form>
+          )}
         </div>
 
         {/* Body */}
@@ -287,7 +494,58 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
             </div>
           )}
 
-          {errorMsg && <div className="fkh-entity-notice-err">{errorMsg}</div>}
+          {explorerMode === "directory" ? (
+            <div className="fkh-entity-section-card">
+              {directoryPagination.error && (
+                <div className="fkh-entity-notice-err">{directoryPagination.error}</div>
+              )}
+              {directoryPagination.isLoadingInitial ? (
+                <div className="fkh-entity-meta-sub">Loading first 20 records...</div>
+              ) : directoryPagination.items.length === 0 ? (
+                <div className="fkh-entity-empty">
+                  No records matched in {selectedResource}.
+                </div>
+              ) : (
+                <>
+                  <div className="fkh-entity-table-scroll">
+                    <table className="fkh-entity-table">
+                      <thead>
+                        <tr>
+                          <th>#</th>
+                          <th>ID</th>
+                          {dirCols.map((col) => (
+                            <th key={col}>{col}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {directoryPagination.items.map((rec, idx) => (
+                          <tr key={String(rec._id ?? idx)}>
+                            <td>{idx + 1}</td>
+                            <td><code>{String(rec._id ?? "").slice(-8)}</code></td>
+                            {dirCols.map((col) => (
+                              <td key={col}>{formatCell(rec[col])}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <LoadMoreControl
+                    loadedCount={directoryPagination.items.length}
+                    totalRecords={directoryPagination.totalRecords}
+                    hasNextPage={directoryPagination.hasNextPage}
+                    isLoadingMore={directoryPagination.isLoadingMore}
+                    pageSize={directoryPagination.pageSize}
+                    errorMessage={directoryPagination.loadMoreError}
+                    onLoadMore={() => void directoryPagination.loadMore()}
+                  />
+                </>
+              )}
+            </div>
+          ) : (
+            <>
+              {errorMsg && <div className="fkh-entity-notice-err">{errorMsg}</div>}
 
           {/* Disambiguation Picker */}
           {details?.ambiguous && details.candidates.length > 0 && (
@@ -393,9 +651,7 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
               <div className="fkh-entity-rels-list">
                 {details.relationships.map((rel) => {
                   const isExp = expandedRel === rel.relation_name;
-                  const sampleCols = rel.records.length > 0
-                    ? Object.keys(rel.records[0]).filter((k) => !["_id", "__v", "updates", "messages", "evidence"].includes(k)).slice(0, 6)
-                    : [];
+                  const sampleCols = extractTableColumns(rel.records);
                   return (
                     <div key={`${rel.hop}-${rel.relation_name}`} className="fkh-entity-rel-card">
                       <div
@@ -445,22 +701,33 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
                               type="text"
                               className="fkh-entity-rel-filter"
                               value={relFilterMap[rel.relation_name] || ""}
-                              onChange={(e) => void handleFilterRelation(rel, e.target.value)}
+                              onChange={(e) =>
+                                void handleQueryOrSortRelation(
+                                  rel,
+                                  e.target.value,
+                                  relSortMap[rel.relation_name] || "createdAt:desc"
+                                )
+                              }
                               placeholder={`Filter ${rel.target} records...`}
                               aria-label={`Filter ${rel.target} records`}
                             />
-                            {rel.has_more && (
-                              <button
-                                type="button"
-                                className="fkh-entity-secondary-btn"
-                                onClick={() => void handleLoadNextBatch(rel)}
-                                disabled={Boolean(relLoadingMap[rel.relation_name])}
-                              >
-                                {relLoadingMap[rel.relation_name]
-                                  ? "Loading..."
-                                  : `Load Next Batch (${Math.min(25, rel.total_records - rel.retrieved_records)} more)`}
-                              </button>
-                            )}
+                            <select
+                              className="fkh-entity-type-select"
+                              value={relSortMap[rel.relation_name] || "createdAt:desc"}
+                              onChange={(e) =>
+                                void handleQueryOrSortRelation(
+                                  rel,
+                                  relFilterMap[rel.relation_name] || "",
+                                  e.target.value
+                                )
+                              }
+                              aria-label={`Sort ${rel.target} records`}
+                            >
+                              <option value="createdAt:desc">Newest First</option>
+                              <option value="createdAt:asc">Oldest First</option>
+                              <option value="name:asc">Name A–Z</option>
+                              <option value="name:desc">Name Z–A</option>
+                            </select>
                           </div>
 
                           {rel.records.length === 0 ? (
@@ -485,12 +752,24 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
                               </table>
                             </div>
                           )}
+
+                          <LoadMoreControl
+                            loadedCount={rel.records.length}
+                            totalRecords={rel.total_records}
+                            hasNextPage={rel.has_more}
+                            isLoadingMore={Boolean(relLoadingMap[rel.relation_name])}
+                            pageSize={DEFAULT_PAGE_SIZE}
+                            errorMessage={relErrorMap[rel.relation_name] || null}
+                            onLoadMore={() => void handleLoadNextBatch(rel)}
+                          />
                         </div>
                       )}
                     </div>
                   );
                 })}
               </div>
+            </>
+          )}
             </>
           )}
         </div>

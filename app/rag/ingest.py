@@ -259,6 +259,8 @@ def create_chunks(
     max_table_rows: int | None = None,
 ) -> list[str]:
     """Dispatches document chunking to section or hierarchical mode based on configuration."""
+    if not content or not content.strip():
+        return []
     active_mode = mode or settings.chunking_mode
     active_rows = (
         max_table_rows
@@ -274,13 +276,13 @@ def create_chunks(
                     breadcrumb, body, max_table_rows=active_rows
                 )
             )
-        return h_chunks
+        return [c for c in h_chunks if c and c.strip()]
 
     sections = _split_sections(content)
     legacy_chunks: list[str] = []
     for title, body in sections:
         legacy_chunks.extend(_chunk_section(title, body))
-    return legacy_chunks
+    return [c for c in legacy_chunks if c and c.strip()]
 
 
 # ── ChromaDB helpers ──────────────────────────────────────────────────────────
@@ -339,37 +341,49 @@ def ingest(
         if max_table_rows is not None
         else settings.table_max_rows_per_chunk
     )
-    mapping = _load_meta_mapping()
     collection = _get_collection(mode=active_mode, max_table_rows=active_rows)
     total = 0
 
-    for doc_path in sorted(docs_dir.glob("*.md")):
-        post = frontmatter.load(str(doc_path))
-        source, department, access_level = _resolve_meta(
-            doc_path.name, dict(post.metadata), mapping
-        )
+    if not docs_dir.exists():
+        print(f"No local docs directory at {docs_dir}; using MongoDB-only vector store.")
+    else:
+        mapping = _load_meta_mapping()
+        for doc_path in sorted(docs_dir.glob("*.md")):
+            post = frontmatter.load(str(doc_path))
+            source, department, access_level = _resolve_meta(
+                doc_path.name, dict(post.metadata), mapping
+            )
 
-        chunks = create_chunks(post.content, mode=active_mode, max_table_rows=active_rows)
-        row_tag = f"_t{active_rows}" if (active_mode == "hierarchical" and active_rows > 0) else ""
-        ids = [f"{source}::{active_mode}{row_tag}::chunk_{i}" for i in range(len(chunks))]
-        metadatas: list[dict[str, str | int]] = [
-            {
-                "source": source,
-                "department": department,
-                "access_level": access_level,
-                "chunk_index": i,
-            }
-            for i in range(len(chunks))
-        ]
+            if not post.content.strip():
+                try:
+                    collection.delete(where={"source": source})
+                except Exception:
+                    pass
+                continue
 
-        try:
-            collection.delete(where={"source": source})
-        except Exception:
-            pass
+            chunks = [c for c in create_chunks(post.content, mode=active_mode, max_table_rows=active_rows) if c and c.strip()]
+            if not chunks:
+                continue
+            row_tag = f"_t{active_rows}" if (active_mode == "hierarchical" and active_rows > 0) else ""
+            ids = [f"{source}::{active_mode}{row_tag}::chunk_{i}" for i in range(len(chunks))]
+            metadatas: list[dict[str, str | int]] = [
+                {
+                    "source": source,
+                    "department": department,
+                    "access_level": access_level,
+                    "chunk_index": i,
+                }
+                for i in range(len(chunks))
+            ]
 
-        collection.upsert(documents=chunks, ids=ids, metadatas=metadatas)
-        total += len(chunks)
-        print(f"  ✓ {source} ({active_mode}{row_tag}): {len(chunks)} chunks")
+            try:
+                collection.delete(where={"source": source})
+            except Exception:
+                pass
+
+            collection.upsert(documents=chunks, ids=ids, metadatas=metadatas)
+            total += len(chunks)
+            print(f"  ✓ {source} ({active_mode}{row_tag}): {len(chunks)} chunks")
 
     try:
         from app.rag.retriever import invalidate_collection_cache  # noqa: PLC0415
@@ -383,6 +397,8 @@ def ingest(
 
 
 if __name__ == "__main__":
-    print(f"Ingesting from: {DOCS_DIR.resolve()}\n")
+    print(f"Checking local docs directory: {DOCS_DIR.resolve()}\n")
     count = ingest()
-    sys.exit(0 if count > 0 else 1)
+    if count == 0:
+        print("No local dummy documents to ingest (MongoDB-only RAG enabled).")
+    sys.exit(0)

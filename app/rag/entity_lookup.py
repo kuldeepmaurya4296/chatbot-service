@@ -10,22 +10,24 @@ from typing import Any  # Pymongo documents are dynamic BSON mappings
 from bson import ObjectId
 from pymongo import MongoClient, ReadPreference
 from pymongo.database import Database
+from pymongo.errors import AutoReconnect, NetworkTimeout, ServerSelectionTimeoutError
 
 from app.config import settings
-from app.rag.mongo_catalog import APPROVED_COLLECTIONS
+from app.rag.mongo_catalog import APPROVED_COLLECTIONS, classify_collection_spec
 from app.rag.mongo_serializer import is_sensitive_field, normalize_bson_value
-from app.rag.retriever import ROLE_ACCESS, RetrievedChunk
+from app.rag.retriever import ROLE_ACCESS, RetrievedChunk, damerau_levenshtein
 
 _logger = logging.getLogger("chatbot.rag.entity_lookup")
 
 _CLIENT_CACHE: MongoClient[dict[str, Any]] | None = None
+_CLIENT_CACHE_URI: str = ""
 _CATALOG_TTL_SECONDS: float = 300.0
 _MONGO_CIRCUIT_OPEN_UNTIL: float = 0.0
 _MAX_DETAIL_ROWS: int = 25
 
 _CODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("task", re.compile(r"\b(TSK-\d+)\b", re.IGNORECASE)),
-    ("invoice", re.compile(r"\b(FISIPL[A-Z0-9]{4,})\b", re.IGNORECASE)),
+    ("invoice", re.compile(r"\b([A-Z]{4,8}\d{4,}[A-Z0-9]*|[A-Z]{2,8}\d{2}-\d{2}-\d+)\b", re.IGNORECASE)),
     ("lead", re.compile(r"\b(LEAD-\d+)\b", re.IGNORECASE)),
     ("ticket", re.compile(r"\b(TCK-\d{4}-\d+)\b", re.IGNORECASE)),
     ("employee_id", re.compile(r"\b(EMP-\d+)\b", re.IGNORECASE)),
@@ -36,29 +38,45 @@ _OBJECT_ID_RE: re.Pattern[str] = re.compile(r"\b([0-9a-f]{24})\b", re.IGNORECASE
 _HTML_TAG_RE: re.Pattern[str] = re.compile(r"<[^>]+>")
 
 _PRONOUN_REF_TOKENS: frozenset[str] = frozenset({
-    "iska", "iske", "iski", "isko", "isme", "inhe", "inka", "inke", "inki",
-    "uska", "uske", "uski", "usko", "usme", "unhe", "unka", "unke", "unki",
-    "his", "her", "their", "them", "its", "this", "that",
+    "iska", "iske", "iski", "isko", "isme", "inhe", "inka", "inke", "inki", "inme",
+    "uska", "uske", "uski", "usko", "usme", "unhe", "unka", "unke", "unki", "unme",
+    "his", "her", "their", "them", "these", "those", "its", "this", "that",
 })
 
 _PLURAL_FILTER_HINTS: tuple[str, ...] = (
     "plan ke clients", "plan clients", "wale clients", "sabhi clients", "saare clients",
     "all clients", "complete client list", "client directory", "sabhi employees",
     "all employees", "40 employees", "pending tasks list", "all tasks", "all invoices",
-    "all leads", "leave policy", "vpn software", "kitne clients", "kitne employees",
-    "how many clients", "how many employees", "total clients", "total employees",
+    "all leads", "leave policy", "annual leave", "vpn software", "kitne clients", "kitne employees",
+    "kitne sellers", "kitne ellers", "kitne leads", "kitne tasks", "kitne tickets",
+    "how many clients", "how many employees", "how many sellers", "how many leads", "how many tasks",
+    "total clients", "total employees", "total sellers", "total leads", "total tasks", "total tickets",
 )
+
+_STAFF_FIRSTNAME_STOPWORDS: frozenset[str] = frozenset({
+    "admin", "super", "sales", "staff", "client", "clients", "seller", "sellers",
+    "leads", "tasks", "order", "india", "email", "phone", "group", "store",
+    "brand", "total", "final", "month", "score", "leave", "teams", "plans",
+    "about", "check", "active", "status", "report", "office",
+})
+
+
+def _is_mongo_network_error(exc: Exception) -> bool:
+    """Returns True only for MongoDB connectivity or timeout failures eligible for circuit-breaking."""
+    return isinstance(
+        exc,
+        (ConnectionError, TimeoutError, ServerSelectionTimeoutError, AutoReconnect, NetworkTimeout),
+    )
 
 _IGNORED_ENTITY_NAMES: frozenset[str] = frozenset({
     "admin", "super admin", "super-admin", "client", "clients", "user", "users",
     "employee", "employees", "staff", "manager", "supervisor", "owner", "lead", "leads",
     "task", "tasks", "invoice", "invoices", "ticket", "tickets", "team", "teams",
-    "sales", "dmax", "feta", "general", "operations", "finance", "support", "hr", "it",
-    "amazon", "flipkart", "meesho", "shopify", "nykaa", "myntra", "jiomart",
-    "free", "basic", "elite", "premium", "kickstart", "growth", "amazon kickstart",
-    "plan", "company", "fakhri", "fakhri it", "fakhri it services", "fakhri management",
-    "management", "na", "n/a", "none", "null", "unknown", "test", "demo", "testing",
-    "my collection", "india", "bhopal", "support ongoing", "new lead",
+    "sales", "general", "operations", "finance", "support", "hr", "it",
+    "free", "basic", "elite", "premium", "kickstart", "growth",
+    "plan", "company", "organization", "management",
+    "na", "n/a", "none", "null", "unknown", "test", "demo", "testing",
+    "my collection", "new lead",
 })
 
 
@@ -108,6 +126,7 @@ def _tfind(
     company_id: str | None = None,
     projection: dict[str, int] | None = None,
     sort_spec: tuple[str, int] | None = None,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """Executes tenant-and-client-scoped MongoDB find returning empty list when blocked."""
     filt = _tquery(base, col, role, client_id=client_id, company_id=company_id)
@@ -116,6 +135,8 @@ def _tfind(
     cur = db[col].find(filt, projection) if projection is not None else db[col].find(filt)
     if sort_spec is not None:
         cur = cur.sort(sort_spec[0], sort_spec[1])
+    if limit is not None and callable(getattr(cur, "limit", None)):
+        cur = cur.limit(limit)
     return list(cur)
 
 
@@ -140,17 +161,25 @@ def _trip_mongo_circuit(seconds: float = 60.0) -> None:
 
 def _get_read_db() -> Database[dict[str, Any]] | None:
     """Returns read-only SecondaryPreferred MongoDB handle, or None when unavailable."""
-    global _CLIENT_CACHE  # noqa: PLW0603
+    global _CLIENT_CACHE, _CLIENT_CACHE_URI  # noqa: PLW0603
     if not settings.mongodb_uri or time.monotonic() < _MONGO_CIRCUIT_OPEN_UNTIL:
         return None
     try:
+        if _CLIENT_CACHE is not None and _CLIENT_CACHE_URI != settings.mongodb_uri:
+            try:
+                _CLIENT_CACHE.close()
+            except Exception:
+                pass
+            _CLIENT_CACHE = None
         if _CLIENT_CACHE is None:
             _CLIENT_CACHE = MongoClient(
                 settings.mongodb_uri,
                 serverSelectionTimeoutMS=2500,
                 connectTimeoutMS=2500,
                 read_preference=ReadPreference.SECONDARY_PREFERRED,
+                datetime_conversion="DATETIME_AUTO",
             )
+            _CLIENT_CACHE_URI = settings.mongodb_uri
         return _CLIENT_CACHE[settings.mongodb_db_name]
     except Exception as exc:
         _logger.debug("MongoDB connection skipped (%s)", type(exc).__name__)
@@ -159,8 +188,8 @@ def _get_read_db() -> Database[dict[str, Any]] | None:
 
 
 def _can_read_collection(col_name: str, role: str) -> bool:
-    """Checks approved collection governance and role-level RBAC access."""
-    spec = APPROVED_COLLECTIONS.get(col_name)
+    """Checks approved or dynamically classified collection governance and role-level RBAC access."""
+    spec = APPROVED_COLLECTIONS.get(col_name) or classify_collection_spec(col_name)
     allowed = ROLE_ACCESS.get(role.lower(), [])
     return spec is not None and spec.access_level in allowed
 
@@ -181,22 +210,209 @@ def _fmt_dt(val: object) -> str:
     return s[:19].replace("T", " ") if len(s) >= 19 and s[10:11] == "T" else s
 
 
+_IST_OFFSET_HOURS: int = 5
+_IST_OFFSET_MINUTES: int = 30
+_MONTH_NAMES: tuple[str, ...] = (
+    "", "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def _to_ist_datetime(val: Any) -> Any:
+    """Normalizes UTC/naive BSON datetime or ISO string to naive IST wall-clock datetime when possible."""
+    from datetime import datetime, timedelta  # noqa: PLC0415
+
+    dt_obj: datetime | None = None
+    if isinstance(val, datetime):
+        dt_obj = val.replace(tzinfo=None)
+    elif isinstance(val, str) and len(val) >= 19 and val[10:11] == "T":
+        try:
+            dt_obj = datetime.fromisoformat(val.replace("Z", "+00:00")).replace(tzinfo=None)
+        except ValueError:
+            dt_obj = None
+    if dt_obj is None:
+        return None
+    return dt_obj + timedelta(hours=_IST_OFFSET_HOURS, minutes=_IST_OFFSET_MINUTES)
+
+
+def _fmt_kpi_period(start_val: Any, end_val: Any) -> str:
+    """Formats KPI period bounds in IST with explicit month label (e.g. November 2026: 2026-11-01..2026-11-30 IST)."""
+    s_ist = _to_ist_datetime(start_val)
+    e_ist = _to_ist_datetime(end_val)
+    if s_ist is not None and e_ist is not None:
+        s_d = s_ist.strftime("%Y-%m-%d")
+        e_d = e_ist.strftime("%Y-%m-%d")
+        if s_ist.year == e_ist.year and s_ist.month == e_ist.month:
+            m_name = _MONTH_NAMES[s_ist.month]
+            return f"{m_name} {s_ist.year} ({s_d}..{e_d} IST)"
+        return f"{s_d}..{e_d} IST"
+    return f"{_fmt_dt(start_val)[:10]}..{_fmt_dt(end_val)[:10]}"
+
+
+def _live_team_client_counts(
+    db: Database[dict[str, Any]],
+    team_ids: list[ObjectId],
+    role: str,
+    client_id: str | None = None,
+    company_id: str | None = None,
+) -> dict[ObjectId, tuple[int, int]]:
+    """Computes live (active, total) mapped clientaccount counts per team ObjectId."""
+    if not team_ids or not _can_read_collection("clientaccounts", role):
+        return {}
+    counts: dict[ObjectId, list[int]] = {tid: [0, 0] for tid in team_ids}
+    accounts = _tfind(
+        db,
+        "clientaccounts",
+        {"teams": {"$in": team_ids}},
+        role,
+        client_id=client_id,
+        company_id=company_id,
+        projection={"teams": 1, "isActive": 1, "status": 1},
+    )
+    for acc in accounts:
+        is_act = acc.get("isActive") is True or str(acc.get("status", "")).lower() == "active"
+        for tid in (acc.get("teams") or []):
+            if tid in counts:
+                counts[tid][1] += 1
+                if is_act:
+                    counts[tid][0] += 1
+    return {tid: (pair[0], pair[1]) for tid, pair in counts.items()}
+
+
+def _fetch_prioritized_approvals(
+    db: Database[dict[str, Any]],
+    ap_filter: dict[str, Any],
+    role: str,
+    client_id: str | None = None,
+    company_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Fetches recent approvals merged with rejected and sales_target rejections cleanly."""
+    recent = _tfind(
+        db, "approvalrequests", ap_filter, role,
+        client_id=client_id, company_id=company_id, sort_spec=("createdAt", -1), limit=10,
+    )
+    rejected = _tfind(
+        db, "approvalrequests", {**ap_filter, "status": "rejected"}, role,
+        client_id=client_id, company_id=company_id, sort_spec=("createdAt", -1), limit=10,
+    )
+    target_rejected = _tfind(
+        db, "approvalrequests", {**ap_filter, "status": "rejected", "type": "sales_target"}, role,
+        client_id=client_id, company_id=company_id, sort_spec=("createdAt", -1), limit=6,
+    )
+    merged: list[dict[str, Any]] = []
+    seen_ids: set[Any] = set()
+    for doc in [*target_rejected, *rejected, *recent]:
+        did = doc.get("_id")
+        if did not in seen_ids:
+            seen_ids.add(did)
+            merged.append(doc)
+    return merged
+
+
+def _fetch_prioritized_notes(
+    db: Database[dict[str, Any]],
+    note_filter: dict[str, Any],
+    role: str,
+    client_id: str | None = None,
+    company_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Prioritizes non-system client/meeting notes before automated system stage logs."""
+    all_recent = _tfind(
+        db, "notes", note_filter, role,
+        client_id=client_id, company_id=company_id, sort_spec=("date", -1), limit=20,
+    )
+    try:
+        human_notes = _tfind(
+            db, "notes", {**note_filter, "kind": {"$ne": "system"}}, role,
+            client_id=client_id, company_id=company_id, sort_spec=("date", -1), limit=15,
+        )
+    except Exception:
+        human_notes = [n for n in all_recent if str(n.get("kind", "")).lower() != "system"]
+    merged: list[dict[str, Any]] = []
+    seen_ids: set[Any] = set()
+    for doc in [*human_notes, *all_recent]:
+        did = doc.get("_id")
+        if did not in seen_ids:
+            seen_ids.add(did)
+            merged.append(doc)
+    return merged
+
+
+_MULTI_ENTITY_DOMAIN_MAP: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
+    (("note", "notes", "comment", "comments"), frozenset({"mongo:users", "mongo:notes"})),
+    (("approval", "approvals", "rejected", "sales_value", "sales_target", "account_tag"), frozenset({"mongo:users", "mongo:approvalrequests", "mongo:clientaccounts"})),
+    (("performance", "prerformance", "kpi", "score", "scores", "rank", "snapshot"), frozenset({"mongo:users", "mongo:scoresnapshots", "mongo:kpiperformancerecords", "mongo:clientaccounts", "mongo:tasks"})),
+    (("task", "tasks", "overdue", "completed"), frozenset({"mongo:users", "mongo:tasks"})),
+    (("lead", "leads", "funnel"), frozenset({"mongo:users", "mongo:leads"})),
+    (("invoice", "invoices", "billing", "payment"), frozenset({"mongo:users", "mongo:invoices"})),
+)
+
+
+def _prune_multi_entity_chunks(
+    chunks: list[RetrievedChunk],
+    query_text: str,
+) -> list[RetrievedChunk]:
+    """Keeps focused domain chunks when multiple or verbose 360 entities would overflow token budgets."""
+    q_tokens = set(re.findall(r"[a-z0-9_]+", (query_text or "").lower()))
+    user_profiles = sum(1 for c in chunks if c.source == "mongo:users")
+    team_profiles = sum(1 for c in chunks if c.source == "mongo:teams" and "# Complete Team Profile:" in c.text)
+
+    # Single-employee focused KPI queries should not have KPIs buried under 6KB of raw leads/approvals
+    if (
+        user_profiles == 1
+        and (q_tokens & {"kpi", "kpis", "score", "scores", "achievement", "metrics", "snapshot", "snapshots"})
+        and not (q_tokens & {"lead", "leads", "task", "tasks", "note", "notes", "approval", "approvals", "report"})
+        and any(c.source == "mongo:kpiperformancerecords" for c in chunks)
+    ):
+        keep_kpi = {"mongo:users", "mongo:teams", "mongo:leavebalances", "mongo:scoresnapshots", "mongo:kpiperformancerecords"}
+        focused = [c for c in chunks if c.source in keep_kpi]
+        if focused:
+            return focused
+
+    if len(chunks) <= 12:
+        return chunks
+    if user_profiles < 2 and team_profiles < 2:
+        return chunks
+    if team_profiles >= 2 and ("team" in q_tokens or "teams" in q_tokens):
+        team_keep = [c for c in chunks if c.source in ("mongo:teams", "mongo:scoresnapshots", "mongo:kpiperformancerecords")]
+        user_small = [c for c in chunks if c.source == "mongo:users"]
+        if team_keep:
+            return team_keep + user_small[:2]
+    allowed_sources: set[str] = set()
+    for keywords, src_set in _MULTI_ENTITY_DOMAIN_MAP:
+        if q_tokens & set(keywords):
+            allowed_sources.update(src_set)
+    if not allowed_sources:
+        return chunks
+    filtered = [c for c in chunks if c.source in allowed_sources]
+    return filtered or chunks
+
+
 def _normalize_label(text: str) -> str:
     """Normalizes entity display labels for boundary-aware exact matching."""
     return re.sub(r"\s+", " ", text.strip().lower())
 
 
-def _is_indexable_label(label: str) -> bool:
+def _is_indexable_label(label: str, *, allow_short_staff: bool = False) -> bool:
     """Filters out short, numeric, or generic stopwords from entity catalog keys."""
-    if not label or len(label) < 4 or label in _IGNORED_ENTITY_NAMES or label.isdigit():
+    min_len = 5 if allow_short_staff else 6
+    if not label or len(label) < min_len or label in _IGNORED_ENTITY_NAMES or label.isdigit():
         return False
-    return len(label.split()) >= 2 or len(label) >= 6
+    if allow_short_staff and len(label.split()) == 1 and label in _STAFF_FIRSTNAME_STOPWORDS:
+        return False
+    return len(label.split()) >= 2 or len(label) >= min_len
 
 
-def _add_name_key(mapping: dict[str, list[ObjectId]], label: str, oid: ObjectId) -> None:
+def _add_name_key(
+    mapping: dict[str, list[ObjectId]],
+    label: str,
+    oid: ObjectId,
+    *,
+    allow_short_staff: bool = False,
+) -> None:
     """Indexes a normalized entity name cleanly into a multi-value mapping."""
     key = _normalize_label(label)
-    if _is_indexable_label(key):
+    if _is_indexable_label(key, allow_short_staff=allow_short_staff):
         bucket = mapping.setdefault(key, [])
         if oid not in bucket:
             bucket.append(oid)
@@ -224,7 +440,10 @@ def _index_users_into_catalog(
             "email": str(u.get("email", "")).strip(),
             "company": company,
         }
-        _add_name_key(cat.user_names, name, uid)
+        _add_name_key(cat.user_names, name, uid, allow_short_staff=role_str.lower() != "client")
+        name_parts = name.split()
+        if role_str.lower() != "client" and len(name_parts) >= 2 and len(name_parts[0]) >= 5:
+            _add_name_key(cat.user_names, name_parts[0], uid, allow_short_staff=True)
         if company:
             _add_name_key(cat.company_names, company, uid)
 
@@ -244,10 +463,11 @@ def _build_entity_catalog(
         _add_name_key(cat.lead_names, str(ld.get("name", "")), lid)
         if ld.get("company"):
             _add_name_key(cat.lead_names, str(ld["company"]), lid)
+    _team_ignored = frozenset({"test", "admin", "user", "team", "none", "null", "general"})
     for tm in db["teams"].find(_tquery({}, "teams", "admin", company_id=company_id), {"name": 1, "code": 1, "slug": 1}):
         for field_name in ("name", "code", "slug"):
             val = _normalize_label(str(tm.get(field_name, "")))
-            if val and len(val) >= 4 and val not in _IGNORED_ENTITY_NAMES:
+            if val and len(val) >= 4 and val not in _team_ignored:
                 cat.team_names[val] = tm["_id"]
     return cat
 
@@ -256,8 +476,9 @@ def _get_entity_catalog(
     db: Database[dict[str, Any]],
     company_id: str | None = None,
 ) -> _EntityCatalog | None:
-    """Returns tenant-scoped cached entity index, refreshing cleanly when TTL expires."""
-    cache_key = company_id or "__all__"
+    """Returns tenant-and-db-scoped cached entity index, refreshing cleanly when TTL expires."""
+    db_key = str(getattr(db, "name", "") or settings.mongodb_db_name)
+    cache_key = f"{db_key}::{company_id or '__all__'}"
     now = time.monotonic()
     cached = _CATALOG_CACHE.get(cache_key)
     if cached is not None and (now - cached.built_at) < _CATALOG_TTL_SECONDS:
@@ -268,13 +489,14 @@ def _get_entity_catalog(
         return built
     except Exception as exc:
         _logger.debug("Failed to build entity catalog (%s)", type(exc).__name__)
-        _trip_mongo_circuit()
+        if _is_mongo_network_error(exc):
+            _trip_mongo_circuit()
         return cached
 
 
 def _make_chunk(col_name: str, lines: list[str], chunk_index: int = 0) -> RetrievedChunk | None:
-    """Builds an RBAC-tagged RetrievedChunk for an approved MongoDB collection."""
-    spec = APPROVED_COLLECTIONS.get(col_name)
+    """Builds an RBAC-tagged RetrievedChunk for an approved or dynamically classified collection."""
+    spec = APPROVED_COLLECTIONS.get(col_name) or classify_collection_spec(col_name)
     body = "\n".join(lines).strip()
     if spec is None or not body:
         return None
@@ -288,52 +510,212 @@ def _make_chunk(col_name: str, lines: list[str], chunk_index: int = 0) -> Retrie
     )
 
 
-def _detect_explicit_target(query: str) -> tuple[str, str] | None:
-    """Extracts explicit business IDs, emails, phones, or ObjectIds from query."""
+def _detect_explicit_targets(query: str, db: Database[dict[str, Any]] | None = None) -> list[tuple[str, str]]:
+    """Extracts all unique explicit business IDs, dynamic DB prefixes, emails, phones, and ObjectIds."""
+    found: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
     for kind, pat in _CODE_PATTERNS:
-        m = pat.search(query)
-        if m:
-            return (kind, m.group(1).upper())
-    em = _EMAIL_RE.search(query)
-    if em:
-        return ("email", em.group(1).lower())
-    ph = _PHONE_RE.search(query)
-    if ph:
-        return ("phone", ph.group(1))
-    oid = _OBJECT_ID_RE.search(query)
-    if oid:
-        return ("object_id", oid.group(1).lower())
-    return None
+        for m in pat.finditer(query):
+            item = (kind, m.group(1).upper())
+            if item not in seen:
+                seen.add(item)
+                found.append(item)
+    try:
+        from app.config import settings as _cfg  # noqa: PLC0415
+        from app.rag.db_brain import get_cached_brain, learn_db_brain  # noqa: PLC0415
+
+        db_key = str(getattr(db, "name", "") or settings.mongodb_db_name or "default")
+        brain = get_cached_brain(db_key)
+        if brain is None and db is not None:
+            is_mock_live_client = getattr(_cfg, "llm_provider", "").lower() == "mock" and hasattr(db, "client")
+            if not is_mock_live_client:
+                brain = learn_db_brain(db)
+        if brain is not None and brain.code_prefixes:
+            for pfx, target_col in brain.code_prefixes.items():
+                pat = re.compile(rf"\b({re.escape(pfx)}[A-Z0-9-]{{2,14}})\b", re.IGNORECASE)
+                for m in pat.finditer(query):
+                    val_up = m.group(1).upper()
+                    if any(val_up == existing_val for _, existing_val in found):
+                        continue
+                    item = ("dynamic_code", f"{target_col}::{val_up}")
+                    if item not in seen:
+                        seen.add(item)
+                        found.append(item)
+    except Exception:
+        pass
+    for m in _EMAIL_RE.finditer(query):
+        item = ("email", m.group(1).lower())
+        if item not in seen:
+            seen.add(item)
+            found.append(item)
+    for m in _PHONE_RE.finditer(query):
+        item = ("phone", m.group(1))
+        if item not in seen:
+            seen.add(item)
+            found.append(item)
+    for m in _OBJECT_ID_RE.finditer(query):
+        item = ("object_id", m.group(1).lower())
+        if item not in seen:
+            seen.add(item)
+            found.append(item)
+    return found
+
+
+def _detect_explicit_target(query: str) -> tuple[str, str] | None:
+    """Extracts primary explicit business ID, email, phone, or ObjectId from query."""
+    hits = _detect_explicit_targets(query)
+    return hits[0] if hits else None
+
+
+_ENTITY_FUZZY_SKIP: frozenset[str] = _STAFF_FIRSTNAME_STOPWORDS | frozenset({
+    "company", "pricing", "plans", "price", "prices", "academy", "training",
+    "syllabus", "hello", "please", "bhai", "maam", "score", "kpi", "kpis", "under",
+    "details", "profile", "manager", "department", "kitne", "kitna", "inactive", "pending",
+    "overdue", "revenue", "invoice", "invoices", "leave", "leaves", "annual", "holiday",
+    "holidays", "employee", "employees", "applications", "ticket", "tickets", "about",
+})
 
 
 def _find_best_label_match(q_lower: str, labels: list[str]) -> str | None:
-    """Finds the longest word-bounded label matching cleanly inside the normalized query."""
+    """Finds the longest word-bounded label, falling back cleanly to 1-edit Damerau-Levenshtein for human typos."""
     padded = f" {re.sub(r'[^a-z0-9@._-]+', ' ', q_lower)} "
     for label in sorted(labels, key=len, reverse=True):
         clean_lbl = re.sub(r"[^a-z0-9@._-]+", " ", label).strip()
         if clean_lbl and f" {clean_lbl} " in padded:
             return label
+
+    words = [w for w in re.findall(r"[a-z]{5,}", q_lower) if w not in _ENTITY_FUZZY_SKIP]
+    if not words:
+        return None
+    pairs = [f"{w1} {w2}" for w1, w2 in zip(words, words[1:])]
+    for label in sorted(labels, key=len, reverse=True):
+        clean_lbl = re.sub(r"[^a-z0-9@._-]+", " ", label).strip()
+        if not clean_lbl or len(clean_lbl) < 5:
+            continue
+        if " " in clean_lbl:
+            if any(abs(len(p) - len(clean_lbl)) <= 1 and damerau_levenshtein(p, clean_lbl) <= 1 for p in pairs):
+                return label
+        else:
+            for tok in words:
+                if abs(len(tok) - len(clean_lbl)) <= 1 and (tok[0] == clean_lbl[0] or sorted(tok) == sorted(clean_lbl)):
+                    if damerau_levenshtein(tok, clean_lbl) == 1:
+                        return label
     return None
+
+
+def _detect_named_targets(query: str, catalog: _EntityCatalog) -> list[tuple[str, list[ObjectId]]]:
+    """Matches unambiguous client, company, employee, multiple team, or lead names in query."""
+    q_lower = _normalize_label(query)
+    if any(hint in q_lower for hint in _PLURAL_FILTER_HINTS):
+        return []
+    user_matches: list[ObjectId] = []
+    seen_uids: set[ObjectId] = set()
+    padded_u = f" {re.sub(r'[^a-z0-9@._-]+', ' ', q_lower)} "
+    for lbl in sorted(catalog.user_names.keys(), key=len, reverse=True):
+        clean_lbl = re.sub(r"[^a-z0-9@._-]+", " ", lbl).strip()
+        if clean_lbl and f" {clean_lbl} " in padded_u:
+            padded_u = padded_u.replace(f" {clean_lbl} ", " ")
+            for uid in catalog.user_names[lbl][:2]:
+                if uid not in seen_uids:
+                    seen_uids.add(uid)
+                    user_matches.append(uid)
+            if len(user_matches) >= 4:
+                break
+
+    padded = f" {re.sub(r'[^a-z0-9@._-]+', ' ', q_lower)} "
+    team_results: list[tuple[str, list[ObjectId]]] = []
+    seen_team_ids: set[ObjectId] = set()
+    has_team_ctx = "team" in q_lower or "inme" in q_lower or "unme" in q_lower
+    for lbl in sorted(catalog.team_names.keys(), key=len, reverse=True):
+        clean_lbl = re.sub(r"[^a-z0-9@._-]+", " ", lbl).strip()
+        if clean_lbl and f" {clean_lbl} " in padded and (has_team_ctx or "-" in lbl or " " in clean_lbl):
+            padded = padded.replace(f" {clean_lbl} ", " ")
+            tid = catalog.team_names[lbl]
+            if tid not in seen_team_ids:
+                seen_team_ids.add(tid)
+                team_results.append(("team_ids", [tid]))
+
+    comp_hit = _find_best_label_match(q_lower, list(catalog.company_names.keys()))
+    if comp_hit and (not user_matches or len(comp_hit) > 18):
+        return [("user_ids", catalog.company_names[comp_hit][:3])]
+    if team_results and (has_team_ctx or len(team_results) >= 2):
+        combined: list[tuple[str, list[ObjectId]]] = list(team_results[:6])
+        if user_matches:
+            combined.append(("user_ids", user_matches[:4]))
+        return combined
+    if user_matches:
+        return [("user_ids", user_matches[:4])] + team_results[:4]
+
+    user_hit = _find_best_label_match(q_lower, list(catalog.user_names.keys()))
+    if comp_hit and (not user_hit or len(comp_hit) > len(user_hit)):
+        return [("user_ids", catalog.company_names[comp_hit][:3])]
+    if user_hit:
+        return [("user_ids", catalog.user_names[user_hit][:3])] + team_results[:4]
+
+    if team_results:
+        return team_results[:6]
+
+    team_hit = _find_best_label_match(q_lower, list(catalog.team_names.keys()))
+    if team_hit and ("team" in q_lower or "-" in team_hit):
+        return [("team_ids", [catalog.team_names[team_hit]])]
+    lead_hit = _find_best_label_match(q_lower, list(catalog.lead_names.keys()))
+    if lead_hit:
+        return [("lead_ids", catalog.lead_names[lead_hit][:3])]
+    return []
 
 
 def _detect_named_target(query: str, catalog: _EntityCatalog) -> tuple[str, list[ObjectId]] | None:
     """Matches an unambiguous client, company, employee, team, or lead name in query."""
-    q_lower = _normalize_label(query)
-    if any(hint in q_lower for hint in _PLURAL_FILTER_HINTS):
-        return None
-    user_hit = _find_best_label_match(q_lower, list(catalog.user_names.keys()))
-    comp_hit = _find_best_label_match(q_lower, list(catalog.company_names.keys()))
-    if comp_hit and (not user_hit or len(comp_hit) > len(user_hit)):
-        return ("user_ids", catalog.company_names[comp_hit][:3])
-    if user_hit:
-        return ("user_ids", catalog.user_names[user_hit][:3])
-    team_hit = _find_best_label_match(q_lower, list(catalog.team_names.keys()))
-    if team_hit and ("team" in q_lower or "-" in team_hit):
-        return ("team_ids", [catalog.team_names[team_hit]])
-    lead_hit = _find_best_label_match(q_lower, list(catalog.lead_names.keys()))
-    if lead_hit:
-        return ("lead_ids", catalog.lead_names[lead_hit][:3])
-    return None
+    hits = _detect_named_targets(query, catalog)
+    return hits[0] if hits else None
+
+
+_NON_HISTORY_ENTITY_TOPICS: frozenset[str] = frozenset({
+    "approval", "approvals", "permission", "permissions", "coupon", "coupons",
+    "pricing", "plans", "plan", "leave", "leaves", "holiday", "holidays",
+    "announcement", "announcements", "milestone", "milestones", "department",
+    "departments", "workspace", "workspaces", "hsn", "gst", "policy", "policies",
+    "academy", "applications", "applicants", "jobs", "recruitment",
+})
+
+
+def _is_intra_sentence_or_new_topic_pronoun(query: str) -> bool:
+    """Prevents pulling prior-turn entity IDs when pronoun refers to a noun in the same query or new module."""
+    q_lower = query.lower()
+    tokens = set(re.findall(r"[a-z0-9]+", q_lower))
+    if tokens & _NON_HISTORY_ENTITY_TOPICS:
+        return True
+    for m in re.finditer(r"\b(unke|unki|unka|iska|iske|iski|uska|uske|uski|isme|usme|inhe|unhe|their|them)\b", q_lower):
+        prefix = q_lower[: m.start()]
+        prefix_nouns = [
+            w for w in re.findall(r"[a-z]{4,}", prefix)
+            if w not in {"aur", "and", "kya", "hai", "hain", "total", "kitne", "kitna", "abhi", "company", "show", "tell"}
+        ]
+        if prefix_nouns:
+            return True
+    return False
+
+
+def _extract_history_entity_targets(
+    query: str,
+    history: list[dict[str, str]] | None,
+    catalog: _EntityCatalog,
+) -> list[tuple[str, Any]]:
+    """Resolves entity targets from recent history when current query uses an unresolved pronoun."""
+    tokens = set(re.findall(r"[a-z0-9]+", query.lower()))
+    if not (tokens & _PRONOUN_REF_TOKENS) or not history:
+        return []
+    if _is_intra_sentence_or_new_topic_pronoun(query):
+        return []
+    for turn in reversed(history[-4:]):
+        text = turn.get("content", "")
+        explicit = _detect_explicit_targets(text)
+        if explicit:
+            return explicit[:4]
+        named = _detect_named_targets(text, catalog)
+        if named:
+            return named[:6]
+    return []
 
 
 def _extract_history_entity_target(
@@ -341,19 +723,80 @@ def _extract_history_entity_target(
     history: list[dict[str, str]] | None,
     catalog: _EntityCatalog,
 ) -> tuple[str, Any] | None:
-    """Resolves entity target from recent history when current query uses a pronoun."""
-    tokens = set(re.findall(r"[a-z0-9]+", query.lower()))
-    if not (tokens & _PRONOUN_REF_TOKENS) or not history:
-        return None
-    for turn in reversed(history[-4:]):
-        text = turn.get("content", "")
-        explicit = _detect_explicit_target(text)
-        if explicit:
-            return explicit
-        named = _detect_named_target(text, catalog)
-        if named:
-            return named
-    return None
+    """Resolves primary entity target from recent history when current query uses an unresolved pronoun."""
+    hits = _extract_history_entity_targets(query, history, catalog)
+    return hits[0] if hits else None
+
+
+def _resolve_targets(
+    query: str,
+    history: list[dict[str, str]] | None,
+    original_query: str | None,
+    db: Database[dict[str, Any]],
+    company_id: str | None = None,
+) -> list[tuple[str, Any]]:
+    """Resolves all unique explicit/named targets (up to 4) or unresolved follow-up context."""
+    from app.rag.condense import is_pagination_query, resolve_client_list_page  # noqa: PLC0415
+    from app.rag.prompt import is_greeting  # noqa: PLC0415
+
+    if resolve_client_list_page(query, history=history, original_query=original_query) is not None:
+        return []
+    for cand in (original_query, query):
+        if cand and (is_greeting(cand) or is_pagination_query(cand)):
+            return []
+    catalog = _get_entity_catalog(db, company_id=company_id)
+    targets: list[tuple[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for cand in (query, original_query):
+        if not cand or not cand.strip():
+            continue
+        for exp in _detect_explicit_targets(cand, db=db):
+            sig = (exp[0], str(exp[1]))
+            if sig not in seen:
+                seen.add(sig)
+                targets.append(exp)
+        if catalog is not None and not targets:
+            for named in _detect_named_targets(cand, catalog):
+                sig = (named[0], str(named[1]))
+                if sig not in seen:
+                    seen.add(sig)
+                    targets.append(named)
+        if targets:
+            break
+    if catalog is not None:
+        raw_q_str = original_query or query or ""
+        raw_q_low = raw_q_str.lower()
+        q_tok_set = set(re.findall(r"[a-z0-9]+", raw_q_low))
+        team_targets_count = sum(1 for k, _ in targets if k == "team_ids")
+        has_pronoun_ref = bool(q_tok_set & _PRONOUN_REF_TOKENS) and not _is_intra_sentence_or_new_topic_pronoun(raw_q_str)
+        needs_hist_teams = (
+            not targets
+            or has_pronoun_ref
+            or (
+                team_targets_count <= 1
+                and any(tok in raw_q_low for tok in ("inme", "unme", "among these"))
+                and "team" in raw_q_low
+            )
+        )
+        if needs_hist_teams:
+            hist_targets = _extract_history_entity_targets(raw_q_str, history, catalog)
+            if has_pronoun_ref and hist_targets:
+                # Prioritize history subject first when current query starts/references via pronoun (e.g. "Inke PSOA-S revenue KPI...")
+                reordered: list[tuple[str, Any]] = []
+                seen_r: set[tuple[str, str]] = set()
+                for ht in hist_targets + targets:
+                    sig = (ht[0], str(ht[1]))
+                    if sig not in seen_r:
+                        seen_r.add(sig)
+                        reordered.append(ht)
+                targets = reordered
+            else:
+                for ht in hist_targets:
+                    sig = (ht[0], str(ht[1]))
+                    if sig not in seen:
+                        seen.add(sig)
+                        targets.append(ht)
+    return targets[:8]
 
 
 def _resolve_target(
@@ -364,26 +807,8 @@ def _resolve_target(
     company_id: str | None = None,
 ) -> tuple[str, Any] | None:
     """Resolves the primary target entity reference from query or recent follow-up context."""
-    from app.rag.condense import is_pagination_query, resolve_client_list_page  # noqa: PLC0415
-    from app.rag.prompt import is_greeting  # noqa: PLC0415
-
-    if resolve_client_list_page(query, history=history, original_query=original_query) is not None:
-        return None
-    for cand in (original_query, query):
-        if cand and (is_greeting(cand) or is_pagination_query(cand)):
-            return None
-    catalog = _get_entity_catalog(db, company_id=company_id)
-    for cand in (query, original_query):
-        if not cand or not cand.strip():
-            continue
-        explicit = _detect_explicit_target(cand)
-        if explicit:
-            return explicit
-        if catalog is not None:
-            named = _detect_named_target(cand, catalog)
-            if named:
-                return named
-    return _extract_history_entity_target(original_query or query, history, catalog) if catalog else None
+    hits = _resolve_targets(query, history, original_query, db, company_id=company_id)
+    return hits[0] if hits else None
 
 
 def _safe_fields_lines(doc: dict[str, Any], exclude: frozenset[str] = frozenset()) -> list[str]:
@@ -509,11 +934,21 @@ def _format_approvals_chunk(approvals: list[dict[str, Any]], heading: str, idx: 
     lines = [f"### {heading} ({len(approvals)} total)"]
     for ap in approvals[:_MAX_DETAIL_ROWS]:
         decs = ap.get("decisions") or []
-        dec_str = f" | Decided by: {decs[-1].get('byName', 'Manager')}" if decs and isinstance(decs[-1], dict) else ""
+        dec_name = decs[-1].get("byName", "Manager") if decs and isinstance(decs[-1], dict) else ""
+        dec_reason = ap.get("decisionReason") or (decs[-1].get("reason") if decs and isinstance(decs[-1], dict) else "")
+        checks_msg = "; ".join(
+            f"{c.get('key')}={'ok' if c.get('ok') else 'FAIL'}: {c.get('message', '')}"
+            for c in (ap.get("checks") or []) if isinstance(c, dict)
+        )
+        req_by = f" | Requested by: {ap.get('requestedByName')}" if ap.get("requestedByName") else ""
+        sum_s = f" | Summary: {ap.get('summary')}" if ap.get("summary") else ""
+        dec_str = f" | Decided by: {dec_name}" if dec_name else ""
+        reason_s = f" | Reason: {dec_reason}" if dec_reason else ""
+        chk_s = f" | Checks: {checks_msg}" if checks_msg else ""
         ref = ap.get("ref") or {}
         lines.append(
             f"- [{_fmt_dt(ap.get('createdAt'))}] **{ap.get('type', ap.get('action'))}** ({ref.get('model', '')}) "
-            f"| Status: {ap.get('status')} | Client: {ap.get('clientName', 'N/A')}{dec_str} "
+            f"| Status: {ap.get('status')} | Client: {ap.get('clientName', 'N/A')}{req_by}{sum_s}{dec_str}{reason_s}{chk_s} "
             f"| Decided At: {_fmt_dt(ap.get('decidedAt'))}"
         )
     return _make_chunk("approvalrequests", lines, chunk_index=idx)
@@ -687,7 +1122,7 @@ def _hydrate_client_360(
         if name:
             apq["$or"].append({"clientName": {"$regex": f"^{re.escape(name)}$", "$options": "i"}})
         if c_ap := _format_approvals_chunk(
-            _tfind(db, "approvalrequests", apq, role, client_id=client_id, company_id=company_id, sort_spec=("createdAt", -1)),
+            _fetch_prioritized_approvals(db, apq, role, client_id=client_id, company_id=company_id),
             "Approval Requests & Audits",
             idx=10,
         ):
@@ -725,11 +1160,21 @@ def _emp_core_chunks(
 
     if _can_read_collection("teams", role):
         teams = _tfind(db, "teams", {"$or": [{"leadId": uid}, {"memberIds": uid}]}, role, client_id=client_id, company_id=company_id)
-        if teams and (c_tm := _make_chunk("teams", [f"### Team Memberships & Leadership ({len(teams)})"] + [
-            f"- **{t.get('name')}** ({t.get('code', 'Team')}) — Role: {'Team Lead' if t.get('leadId') == uid else 'Member'} | Status: {t.get('status')} | Clients: {t.get('clientCount', 0)}"
-            for t in teams
-        ], chunk_index=2)):
-            chunks.append(c_tm)
+        if teams:
+            live_counts = _live_team_client_counts(db, [t["_id"] for t in teams], role, client_id=client_id, company_id=company_id)
+            tm_lines = [f"### Team Memberships & Leadership ({len(teams)})"]
+            for t in teams:
+                tid = t["_id"]
+                if tid in live_counts:
+                    act_cnt, tot_cnt = live_counts[tid]
+                    c_str = f"Active Clients: {act_cnt} / Total: {tot_cnt}"
+                else:
+                    c_str = "Client count unavailable"
+                tm_lines.append(
+                    f"- **{t.get('name')}** ({t.get('code', 'Team')}) — Role: {'Team Lead' if t.get('leadId') == uid else 'Member'} | Status: {t.get('status')} | {c_str}"
+                )
+            if c_tm := _make_chunk("teams", tm_lines, chunk_index=2):
+                chunks.append(c_tm)
 
     if _can_read_collection("reportingrelations", role):
         rels = _tfind(db, "reportingrelations", {"$or": [{"subordinateUserId": uid}, {"managerUserId": uid}]}, role, client_id=client_id, company_id=company_id)
@@ -784,6 +1229,40 @@ def _emp_portfolio_chunk(
     return _make_chunk("clientaccounts", alines, chunk_index=5)
 
 
+def _format_kpi_records_chunk(
+    db: Database[dict[str, Any]],
+    scope_id: Any,
+    heading: str,
+    role: str,
+    *,
+    idx: int,
+    client_id: str | None = None,
+    company_id: str | None = None,
+) -> RetrievedChunk | None:
+    """Hydrates sorted live KPI performance records mapped to canonical KPI names and codes."""
+    if not _can_read_collection("kpiperformancerecords", role):
+        return None
+    k_recs = _tfind(db, "kpiperformancerecords", {"scopeId": scope_id}, role, client_id=client_id, company_id=company_id, sort_spec=("periodStart", -1))
+    if not k_recs:
+        return None
+    def_titles: dict[str, str] = {}
+    if _can_read_collection("kpidefinitions", role):
+        for kd in _tfind(db, "kpidefinitions", {}, role, client_id=client_id, company_id=company_id, projection={"name": 1, "code": 1}):
+            c_code = str(kd.get("code") or "").strip()
+            c_name = str(kd.get("name") or c_code or kd.get("_id")).strip()
+            def_titles[str(kd.get("_id"))] = f"{c_name} ({c_code})" if c_code and c_code not in c_name else c_name
+    klines = [f"### {heading} ({len(k_recs)} records)"]
+    for r in k_recs[:20]:
+        klabel = def_titles.get(str(r.get("kpiDefinitionId") or ""), str(r.get("kpi_code") or r.get("kpiDefinitionId") or "KPI"))
+        wk = r.get("work") if isinstance(r.get("work"), dict) else {}
+        wk_str = f" | Work: {wk.get('achieved')}/{wk.get('pool')} {wk.get('unit', '')}".rstrip() if wk else ""
+        klines.append(
+            f"- **{klabel}** ({_fmt_kpi_period(r.get('periodStart'), r.get('periodEnd'))}): "
+            f"Target {r.get('targetValue')} | Actual {r.get('actualValue')} | Achievement {r.get('achievementPercent')}% | Score {r.get('score')}{wk_str} [{r.get('dataStatus')}]"
+        )
+    return _make_chunk("kpiperformancerecords", klines, chunk_index=idx)
+
+
 def _hydrate_employee_360(
     db: Database[dict[str, Any]],
     emp_doc: dict[str, Any],
@@ -798,6 +1277,15 @@ def _hydrate_employee_360(
     email = str(emp_doc.get("email", "")).strip()
     chunks = _emp_core_chunks(db, emp_doc, role, catalog, client_id=client_id, company_id=company_id)
 
+    if _can_read_collection("scoresnapshots", role):
+        scores = _tfind(db, "scoresnapshots", {"scopeId": uid}, role, client_id=client_id, company_id=company_id, sort_spec=("periodStart", -1))
+        if scores and (c_sc := _make_chunk("scoresnapshots", [f"### KPI Performance & Score Snapshots ({len(scores)})"] + [
+            f"- Period {_fmt_kpi_period(s.get('periodStart'), s.get('periodEnd'))} | Direct Score: {s.get('directScore')} | Final Score: {s.get('finalScore')} | Rank: {s.get('rank')} | Total Weight: {s.get('totalWeight')}"
+            for s in scores[:10]
+        ], chunk_index=4)):
+            chunks.append(c_sc)
+    if c_kr := _format_kpi_records_chunk(db, uid, "Individual KPI Performance Records", role, idx=5, client_id=client_id, company_id=company_id):
+        chunks.append(c_kr)
     if _can_read_collection("clientaccounts", role):
         if c_acc := _emp_portfolio_chunk(db, uid, name, catalog, role=role, client_id=client_id, company_id=company_id):
             chunks.append(c_acc)
@@ -806,8 +1294,13 @@ def _hydrate_employee_360(
         if c_tsk := _format_tasks_chunk(tasks, "Assigned & Owned Tasks", idx=6):
             chunks.append(c_tsk)
     if _can_read_collection("notes", role):
+        note_filter: dict[str, Any] = (
+            {"$or": [{"authorId": uid}, {"author": {"$regex": f"^{re.escape(name)}(?:\\s*\\(|$)", "$options": "i"}}]}
+            if name
+            else {"authorId": uid}
+        )
         if c_note := _format_notes_chunk(
-            _tfind(db, "notes", {"authorId": uid}, role, client_id=client_id, company_id=company_id, sort_spec=("date", -1)),
+            _fetch_prioritized_notes(db, note_filter, role, client_id=client_id, company_id=company_id),
             "Notes Authored by Employee",
             idx=7,
         ):
@@ -819,19 +1312,15 @@ def _hydrate_employee_360(
             idx=8,
         ):
             chunks.append(c_ld)
-    if _can_read_collection("scoresnapshots", role):
-        scores = _tfind(db, "scoresnapshots", {"scopeId": uid}, role, client_id=client_id, company_id=company_id, sort_spec=("periodStart", -1))
-        if scores and (c_sc := _make_chunk("scoresnapshots", [f"### KPI Performance & Score Snapshots ({len(scores)})"] + [
-            f"- Period {_fmt_dt(s.get('periodStart'))[:10]}..{_fmt_dt(s.get('periodEnd'))[:10]} | Direct Score: {s.get('directScore')} | Final Score: {s.get('finalScore')} | Rank: {s.get('rank')} | Total Weight: {s.get('totalWeight')}"
-            for s in scores[:10]
-        ], chunk_index=9)):
-            chunks.append(c_sc)
     if _can_read_collection("approvalrequests", role):
-        aps = _tfind(
-            db, "approvalrequests", {"$or": [{"decidedBy": uid}, {"decisions.by": uid}]},
-            role, client_id=client_id, company_id=company_id, sort_spec=("createdAt", -1),
+        aps = _fetch_prioritized_approvals(
+            db,
+            {"$or": [{"requestedBy": uid}, {"subjectUserId": uid}, {"decidedBy": uid}, {"decisions.by": uid}]},
+            role,
+            client_id=client_id,
+            company_id=company_id,
         )
-        if c_ap := _format_approvals_chunk(aps, "Approval Reviews & Decisions", idx=10):
+        if c_ap := _format_approvals_chunk(aps, "Approval Requests & Decisions", idx=10):
             chunks.append(c_ap)
     if _can_read_collection("invoices", role):
         if c_inv := _format_invoices_chunk(
@@ -872,7 +1361,7 @@ def _hydrate_task_360(
             chunks.append(c_ap)
     cl_id = (task_doc.get("client") or {}).get("id")
     if isinstance(cl_id, ObjectId) and (cl_doc := _tfind_one(db, "users", {"_id": cl_id}, role, client_id=client_id, company_id=company_id)):
-        chunks.extend(_hydrate_client_360(db, cl_doc, role, catalog, client_id=client_id, company_id=company_id)[:4])
+        chunks.extend(_hydrate_client_360(db, cl_doc, role, catalog, client_id=client_id, company_id=company_id)[:6])
     return chunks
 
 
@@ -980,7 +1469,7 @@ def _hydrate_team_360(
     if not _can_read_collection("teams", role):
         return []
     lines = [f"# Complete Team Profile: {tm_doc.get('name')} ({tm_doc.get('code', 'Team')})"]
-    lines.extend(_safe_fields_lines(tm_doc, exclude=frozenset({"memberIds"})))
+    lines.extend(_safe_fields_lines(tm_doc, exclude=frozenset({"memberIds", "clientCount"})))
     lead = catalog.user_lookup.get(tm_doc.get("leadId"), {}) if catalog and tm_doc.get("leadId") else {}
     if lead:
         lines.append(f"- **Team Lead**: {lead.get('name')} ({lead.get('empId')}, `{lead.get('email')}`)")
@@ -988,16 +1477,21 @@ def _hydrate_team_360(
         m_names = [f"{(catalog.user_lookup.get(mid) or {}).get('name', mid)} ({(catalog.user_lookup.get(mid) or {}).get('empId', '')})" for mid in (tm_doc.get("memberIds") or [])]
         if m_names:
             lines.append(f"- **Team Members ({len(m_names)})**: {', '.join(m_names)}")
+    if _can_read_collection("clientaccounts", role):
+        act_cnt, tot_cnt = _live_team_client_counts(db, [tm_doc["_id"]], role, client_id=client_id, company_id=company_id).get(tm_doc["_id"], (0, 0))
+        lines.append(f"- **Linked Client Accounts (Active / Total)**: {act_cnt} / {tot_cnt}")
     chunks: list[RetrievedChunk] = []
     if c_tm := _make_chunk("teams", lines, chunk_index=1):
         chunks.append(c_tm)
     if _can_read_collection("scoresnapshots", role):
         scores = _tfind(db, "scoresnapshots", {"scopeId": tm_doc["_id"]}, role, client_id=client_id, company_id=company_id, sort_spec=("periodStart", -1))
         if scores and (c_sc := _make_chunk("scoresnapshots", ["### Team KPI Score Snapshots"] + [
-            f"- Period {_fmt_dt(s.get('periodStart'))[:10]}..{_fmt_dt(s.get('periodEnd'))[:10]} | Score: {s.get('finalScore')} | Rank: {s.get('rank')}"
+            f"- Period {_fmt_kpi_period(s.get('periodStart'), s.get('periodEnd'))} | Direct Score: {s.get('directScore')} | Final Score: {s.get('finalScore')} | Score: {s.get('finalScore')} | Rank: {s.get('rank')}"
             for s in scores[:6]
         ], chunk_index=2)):
             chunks.append(c_sc)
+    if c_kr := _format_kpi_records_chunk(db, tm_doc["_id"], f"Team KPI Performance Records ({tm_doc.get('name')})", role, idx=3, client_id=client_id, company_id=company_id):
+        chunks.append(c_kr)
     return chunks
 
 
@@ -1011,7 +1505,8 @@ def _hydrate_user_docs(
 ) -> list[RetrievedChunk]:
     """Routes matched user documents to client or employee 360-degree hydrators."""
     chunks: list[RetrievedChunk] = []
-    for u in docs[:2]:
+    ordered_docs = sorted(docs, key=lambda d: 0 if str(d.get("role", "")).lower() != "client" else 1)
+    for u in ordered_docs[:4]:
         if str(u.get("role", "")).lower() == "client":
             chunks.extend(_hydrate_client_360(db, u, role, catalog, client_id=client_id, company_id=company_id))
         elif role.lower() != "client":
@@ -1066,10 +1561,31 @@ def _dispatch_target(
         return _hydrate_lead_360(db, ld, role, catalog, client_id=client_id, company_id=company_id)
     if kind == "ticket" and _can_read_collection("supporttickets", role) and (tk := _tfind_one(db, "supporttickets", {"ticketCode": {"$regex": f"^{re.escape(str(val))}$", "$options": "i"}}, role, client_id=client_id, company_id=company_id)):
         return _hydrate_ticket_360(db, tk, role, catalog, client_id=client_id, company_id=company_id)
-    if kind == "team_ids" and _can_read_collection("teams", role) and (tm := _tfind_one(db, "teams", {"_id": {"$in": val}}, role, client_id=client_id, company_id=company_id)):
-        return _hydrate_team_360(db, tm, role, catalog, client_id=client_id, company_id=company_id)
+    if kind == "team_ids" and _can_read_collection("teams", role):
+        team_docs = _tfind(db, "teams", {"_id": {"$in": val}}, role, client_id=client_id, company_id=company_id)
+        t_chunks: list[RetrievedChunk] = []
+        for tm in team_docs:
+            t_chunks.extend(_hydrate_team_360(db, tm, role, catalog, client_id=client_id, company_id=company_id))
+        return t_chunks
     if kind == "object_id":
         return _dispatch_object_id(db, ObjectId(str(val)), role, catalog, client_id=client_id, company_id=company_id)
+    if kind == "dynamic_code" and "::" in str(val):
+        col_name, code_val = str(val).split("::", 1)
+        if _can_read_collection(col_name, role):
+            from app.rag.mongo_agent import execute_safe_mongo_tool, _format_tool_result_chunk  # noqa: PLC0415
+            from app.rag.db_brain import learn_db_brain  # noqa: PLC0415
+
+            brain = learn_db_brain(db)
+            try:
+                res = execute_safe_mongo_tool(
+                    db,
+                    {"action": "search_text", "collection": col_name, "query_text": code_val, "limit": 5},
+                    role=role, brain=brain, client_id=client_id, company_id=company_id,
+                )
+                ch = _format_tool_result_chunk(res, brain, chunk_idx=0)
+                return [ch] if ch is not None and res.get("returned", 0) > 0 else []
+            except Exception:
+                return []
     return []
 
 
@@ -1091,16 +1607,29 @@ def _dispatch_object_id(
     return []
 
 
+_SELF_CLIENT_PRONOUN_RE: re.Pattern[str] = re.compile(
+    r"\b(?:my|mine|mera|meri|mere|apna|apni|apne|mujhe)\b", re.IGNORECASE
+)
+_SELF_CLIENT_NOUN_RE: re.Pattern[str] = re.compile(
+    r"\b(?:profile|account|subscription|ticket|tickets)\b", re.IGNORECASE
+)
+
+
 def _lookup_self_client_360(
     db: Database[dict[str, Any]],
     query: str,
     client_id: str,
     company_id: str | None = None,
 ) -> list[RetrievedChunk]:
-    """Returns strictly self-scoped 360 chunks when an authenticated client asks about their own account."""
+    """Returns strictly self-scoped 360 chunks only when an authenticated client asks about their own account."""
     lower = query.lower()
-    self_hints = ("my ", "mine", "mera ", "meri ", "mere ", "apna", "profile", "account", "subscription", "ticket", "plan")
-    if not any(h in lower for h in self_hints):
+    if not (
+        _SELF_CLIENT_PRONOUN_RE.search(lower)
+        or (
+            _SELF_CLIENT_NOUN_RE.search(lower)
+            and not any(cat in lower for cat in ("pricing", "plans", "academy", "services", "features"))
+        )
+    ):
         return []
     key: Any = ObjectId(client_id) if len(client_id) == 24 and all(c in "0123456789abcdefABCDEF" for c in client_id) else client_id
     doc = _tfind_one(db, "users", {"_id": key, "role": "client"}, "client", client_id=client_id, company_id=company_id)
@@ -1126,11 +1655,22 @@ def lookup_entity_360(
     from app.rag.condense import is_pagination_query, resolve_client_list_page  # noqa: PLC0415
     from app.rag.prompt import is_greeting  # noqa: PLC0415
 
-    active_db = db if db is not None else _get_read_db()
-    if active_db is None:
-        return []
     if role.lower() == "client":
-        return _lookup_self_client_360(active_db, original_query or query, client_id, company_id) if client_id else []
+        if not client_id:
+            return []
+        lower_q = (original_query or query).lower()
+        if not (
+            _SELF_CLIENT_PRONOUN_RE.search(lower_q)
+            or (
+                _SELF_CLIENT_NOUN_RE.search(lower_q)
+                and not any(cat in lower_q for cat in ("pricing", "plans", "academy", "services", "features"))
+            )
+        ):
+            return []
+        active_db = db if db is not None else _get_read_db()
+        if active_db is None:
+            return []
+        return _lookup_self_client_360(active_db, original_query or query, client_id, company_id)
 
     if resolve_client_list_page(query, history=history, original_query=original_query) is not None:
         return []
@@ -1138,14 +1678,28 @@ def lookup_entity_360(
         if cand and (is_greeting(cand) or is_pagination_query(cand) or any(h in cand.lower() for h in _PLURAL_FILTER_HINTS)):
             return []
 
+    active_db = db if db is not None else _get_read_db()
+    if active_db is None:
+        return []
+
     try:
-        target = _resolve_target(query, history, original_query, active_db, company_id=company_id)
-        if target is None:
+        targets = _resolve_targets(query, history, original_query, active_db, company_id=company_id)
+        if not targets:
             return []
         catalog = _get_entity_catalog(active_db, company_id=company_id)
-        return _dispatch_target(active_db, target[0], target[1], role, catalog, client_id=client_id, company_id=company_id)
+        all_chunks: list[RetrievedChunk] = []
+        seen_chunks: set[tuple[str, int, str]] = set()
+        for t_kind, t_val in targets:
+            for ch in _dispatch_target(
+                active_db, t_kind, t_val, role, catalog, client_id=client_id, company_id=company_id
+            ):
+                ck = (ch.source, ch.chunk_index, ch.text[:100])
+                if ck not in seen_chunks:
+                    seen_chunks.add(ck)
+                    all_chunks.append(ch)
+        return _prune_multi_entity_chunks(all_chunks, original_query or query)
     except Exception as exc:
         _logger.debug("Entity 360 lookup fallback (%s)", type(exc).__name__)
-        if db is None:
+        if db is None and _is_mongo_network_error(exc):
             _trip_mongo_circuit()
         return []

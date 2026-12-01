@@ -12,21 +12,23 @@ import {
   formatConversationTime,
 } from "../../services/sessionStore";
 
+import type { SuggestedSearchTopic } from "../../services/workspaceService";
+
 export interface SearchModalProps {
   isOpen: boolean;
   activeRole?: string;
   conversations: StoredConversation[];
+  suggestedTopics?: SuggestedSearchTopic[];
   onClose: () => void;
   onSelectQuery: (query: string) => void;
   onSelectConversation?: (sessionId: string) => void;
 }
 
-const COMMON_TOPICS = [
-  { tag: "Policies", query: "Maternity leave policy aur leave rules kya hain?", allowedRoles: ["*"] },
-  { tag: "HR", query: "Disha Damwani ke under reporting hierarchy batao", allowedRoles: ["super-admin", "founder", "hr", "operations"] },
+const DEFAULT_TOPICS: SuggestedSearchTopic[] = [
+  { tag: "Policies", query: "Company leave policy aur rules kya hain?", allowedRoles: ["*"] },
+  { tag: "HR", query: "Organization reporting hierarchy aur active teams batao", allowedRoles: ["super-admin", "founder", "hr", "operations"] },
   { tag: "Operations", query: "Pending operational tasks kitne hain?", allowedRoles: ["super-admin", "founder", "operations", "hr"] },
-  { tag: "Operations", query: "FBA packaging and prep guidelines kya hain?", allowedRoles: ["*"] },
-  { tag: "Clients", query: "Amazon Kickstart plan ke active clients dikhao", allowedRoles: ["super-admin", "founder", "operations", "finance"] },
+  { tag: "Clients", query: "Active client companies aur unke accounts dikhao", allowedRoles: ["super-admin", "founder", "operations", "finance"] },
   { tag: "Invoices", query: "Pending unpaid invoices list dikhao", allowedRoles: ["super-admin", "founder", "finance"] },
   { tag: "Profile", query: "Mera role aur department kya hai?", allowedRoles: ["*"] },
 ];
@@ -35,6 +37,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
   isOpen,
   activeRole = "none",
   conversations,
+  suggestedTopics,
   onClose,
   onSelectQuery,
   onSelectConversation,
@@ -73,7 +76,8 @@ export const SearchModal: React.FC<SearchModalProps> = ({
 
   if (!isOpen) return null;
 
-  const roleTopics = COMMON_TOPICS.filter(
+  const topicPool = suggestedTopics && suggestedTopics.length > 0 ? suggestedTopics : DEFAULT_TOPICS;
+  const roleTopics = topicPool.filter(
     (t) =>
       t.allowedRoles.includes("*") ||
       activeRole === "super-admin" ||

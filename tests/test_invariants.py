@@ -187,6 +187,6 @@ def test_invariant_logs_contain_no_secrets_or_raw_tokens(
     captured = caplog.text
     assert token not in captured, "Raw JWT token leaked into log output"
     assert settings.jwt_secret not in captured, "JWT secret leaked into log output"
-    if settings.groq_api_key:
-        assert settings.groq_api_key not in captured, "Groq API key leaked into log output"
+    if settings.gemini_api_key:
+        assert settings.gemini_api_key not in captured, "Gemini API key leaked into log output"
 

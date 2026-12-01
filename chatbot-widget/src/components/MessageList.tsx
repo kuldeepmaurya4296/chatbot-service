@@ -4,7 +4,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { UIMessage } from "../types/chat";
 import { MessageItem } from "./MessageItem";
-import { FakhriLogoIcon, ArrowDownIcon, TemporaryChatIcon } from "./ui/Icons";
+import { BrandLogoIcon, ArrowDownIcon, TemporaryChatIcon } from "./ui/Icons";
 import {
   STARTER_PROMPTS,
   getPersonalizedWelcomeCopy,
@@ -19,6 +19,8 @@ interface MessageListProps {
   messages: UIMessage[];
   activeRole?: string;
   activePersonaName?: string;
+  brandName?: string;
+  brandMonogram?: string;
   isTemporary?: boolean;
   onFeedback?: (messageId: string, type: "up" | "down") => void;
   onSelectPrompt?: (prompt: string) => void;
@@ -30,6 +32,8 @@ export const MessageList: React.FC<MessageListProps> = ({
   messages,
   activeRole = "none",
   activePersonaName,
+  brandName = "Enterprise AI",
+  brandMonogram = "E",
   isTemporary = false,
   onFeedback,
   onSelectPrompt,
@@ -42,9 +46,10 @@ export const MessageList: React.FC<MessageListProps> = ({
   const isJumpingRef = useRef<boolean>(false);
   const jumpTimerRef = useRef<number | null>(null);
   const prevMsgCountRef = useRef<number>(messages.length);
+  const prevScrollHeightRef = useRef<number>(0);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
-  const welcomeCopy = getPersonalizedWelcomeCopy(activeRole, activePersonaName);
+  const welcomeCopy = getPersonalizedWelcomeCopy(activeRole, activePersonaName, brandName);
 
   const clearJumpTimer = () => {
     if (jumpTimerRef.current !== null) {
@@ -110,6 +115,7 @@ export const MessageList: React.FC<MessageListProps> = ({
       autoFollowRef.current = true;
       setShowJumpToLatest(false);
       prevMsgCountRef.current = messages.length;
+      prevScrollHeightRef.current = 0;
       return;
     }
 
@@ -131,6 +137,10 @@ export const MessageList: React.FC<MessageListProps> = ({
     const rafId = requestAnimationFrame(() => {
       const target = containerRef.current;
       if (!target) return;
+      if (!isNewPromptAdded && target.scrollHeight === prevScrollHeightRef.current) {
+        return;
+      }
+      prevScrollHeightRef.current = target.scrollHeight;
       isProgrammaticScrollRef.current = true;
       target.scrollTop = target.scrollHeight;
       requestAnimationFrame(() => {
@@ -193,7 +203,7 @@ export const MessageList: React.FC<MessageListProps> = ({
             <div className="chat-empty-state">
               <div className="fkh-welcome-lockup">
                 <div className="fkh-welcome-hero-badge" aria-hidden="true">
-                  <FakhriLogoIcon size={28} />
+                  <BrandLogoIcon size={28} letter={brandMonogram} />
                 </div>
                 {activeRole !== "none" && (
                   <span className="fkh-welcome-brand-pill">{welcomeCopy.brandTag}</span>
@@ -210,6 +220,8 @@ export const MessageList: React.FC<MessageListProps> = ({
                 key={msg.id}
                 message={msg}
                 isLatestAssistant={index === lastAssistantIndex}
+                brandName={brandName}
+                brandMonogram={brandMonogram}
                 onFeedback={onFeedback}
                 onSelectPrompt={onSelectPrompt}
                 onRetry={onRetry}

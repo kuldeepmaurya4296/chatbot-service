@@ -15,12 +15,13 @@ from app.rag.analytics_engine import (
     _as_utc_dt,
     _can_read,
     _fetch_scoped,
+    compute_directory_count_analytics,
     compute_invoice_analytics,
     compute_kpi_analytics,
     compute_subscription_metrics,
     format_analytics_chunks,
 )
-from app.rag.entity_lookup import _get_read_db
+from app.rag.entity_lookup import _get_read_db, _is_mongo_network_error, _trip_mongo_circuit
 from app.rag.entity_pagination import _sanitize_record, build_tenant_mongo_filter
 from app.rag.fiscal_calendar import format_inr, normalize_currency_amount, parse_fiscal_date_range, quantize_inr, to_decimal
 from app.rag.mongo_catalog import APPROVED_COLLECTIONS
@@ -281,18 +282,102 @@ def _execute_filtered_list(
         docs = [d for d in docs if (dt := _as_utc_dt(d.get(dt_field)) or _as_utc_dt(d.get("createdAt"))) and fp.start_utc <= dt <= fp.end_utc]
 
     total = len(docs)
-    shown = docs[: min(plan.limit, 50)]
+    shown = docs[: min(plan.limit, 20)]
     lines = [
         f"# Filtered Query Results ({col})",
         f"- **Filters Applied**: {plan.filters} | Date Window: {fp.label if fp else 'All Time'}",
-        f"- **Total Matching Records**: {total} | Showing: 1–{len(shown)}",
+        f"- **Total Matching Records**: {total} | Showing: 1–{len(shown)}" if shown else f"- **Total Matching Records**: {total} | Showing: 0 of {total}",
     ]
     for d in shown:
         clean = _sanitize_record(d)
         label = clean.get("taskId") or clean.get("invoiceNumber") or clean.get("leadCode") or clean.get("name") or clean.get("_id")
         meta_bits = [f"{k}: {clean[k]}" for k in ("title", "status", "priority", "marketplace", "plan", "amount", "owner") if k in clean]
         lines.append(f"- **{label}** — {' | '.join(meta_bits)}")
+    if total > len(shown) and shown:
+        lines.append(f"\nDikhaye gaye records: 1–{len(shown)} (Kul: {total}).")
     return [RetrievedChunk(text="\n".join(lines), source=f"mongo:{col}", department=spec.department, access_level=spec.access_level, score=1.0, chunk_index=0)]
+
+
+def compute_erp_snapshot_bi(
+    db: Database[dict[str, Any]],
+    *,
+    role: str,
+    client_id: str | None = None,
+    company_id: str | None = None,
+    period: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> AnalyticsResult:
+    """Computes RBAC-guarded executive multi-module ERP snapshot across clients, staff, tasks, leads, and invoices."""
+    if role.lower() == "client":
+        return AnalyticsResult(
+            metric_family="cross_module_erp_snapshot",
+            authorized=False,
+            source_collections=["clientaccounts", "tasks", "leads", "invoices"],
+            warnings=["Company-wide ERP snapshot analytics are restricted to internal staff roles."],
+            completeness_status="denied",
+        )
+    if getattr(settings, "require_tenant_isolation", False) and not company_id:
+        return AnalyticsResult(
+            metric_family="cross_module_erp_snapshot",
+            authorized=False,
+            source_collections=["clientaccounts"],
+            warnings=["Missing required company_id claim."],
+            completeness_status="denied",
+        )
+
+    source_cols: list[str] = []
+    summary: dict[str, Any] = {}
+    breakdowns: dict[str, list[dict[str, Any]]] = {}
+    warnings: list[str] = []
+
+    for scope in ("sellers", "staff", "org", "tasks", "leads"):
+        sc_res = compute_directory_count_analytics(
+            db, role=role, client_id=client_id, company_id=company_id, scope=scope
+        )
+        if sc_res.authorized:
+            for col in sc_res.source_collections:
+                if _can_read(col, role) and col not in source_cols:
+                    source_cols.append(col)
+            summary.update(sc_res.summary)
+            breakdowns.update(sc_res.breakdowns)
+            warnings.extend(sc_res.warnings)
+
+    t_tot = int(summary.get("tasks_total") or 0)
+    t_by_status = breakdowns.get("tasks_by_status") or []
+    t_comp = next((int(r["count"]) for r in t_by_status if r.get("status") == "completed"), 0)
+    if t_tot > 0:
+        summary["tasks_completed"] = t_comp
+        summary["tasks_completion_percent"] = str(quantize_inr((Decimal(t_comp) / Decimal(t_tot)) * Decimal("100")))
+
+    if _can_read("invoices", role):
+        inv_res = compute_invoice_analytics(
+            db, role=role, client_id=client_id, company_id=company_id,
+            period=period, start_date=start_date, end_date=end_date,
+        )
+        if inv_res.authorized:
+            if "invoices" not in source_cols:
+                source_cols.append("invoices")
+            for k in ("invoice_count", "paid_total_inr", "pending_total_inr", "overdue_total_inr", "grand_total_inr"):
+                if k in inv_res.summary:
+                    summary[f"invoices_{k}"] = inv_res.summary[k]
+            if "paid_total_inr" in inv_res.summary:
+                summary["paid_invoiced_revenue_inr"] = inv_res.summary["paid_total_inr"]
+            warnings.extend(inv_res.warnings)
+
+    return AnalyticsResult(
+        metric_family="cross_module_erp_snapshot",
+        currency="INR" if "invoices" in source_cols else "N/A",
+        unit="Mixed (Records / INR)",
+        calculation_basis="Unified live RBAC-scoped snapshot across authorized ERP modules using exact Decimal totals.",
+        date_range={"label": "Live Snapshot"},
+        source_collections=source_cols or ["clientaccounts"],
+        summary=summary,
+        breakdowns=breakdowns,
+        data_coverage={"modules_included": [f"mongo:{c}" for c in source_cols]},
+        warnings=list(dict.fromkeys(warnings)),
+        completeness_status="complete",
+    )
 
 
 def run_planned_query_for_chat(
@@ -302,9 +387,10 @@ def run_planned_query_for_chat(
     client_id: str | None = None,
     company_id: str | None = None,
     db: Database[dict[str, Any]] | None = None,
+    plan: StructuredQueryPlan | None = None,
 ) -> list[RetrievedChunk]:
     """Plans, pre-validates, and deterministically executes analytical or filtered queries for chat."""
-    plan = plan_natural_language_query(query)
+    plan = plan if plan is not None else plan_natural_language_query(query)
     if plan.intent in ("GENERAL_RAG", "ENTITY_LOOKUP", "ENTITY_360", "SCHEMA_DISCOVERY", "EXPORT_REQUEST"):
         return []
     if plan.intent == "CLARIFICATION_REQUIRED":
@@ -333,7 +419,11 @@ def run_planned_query_for_chat(
             return format_analytics_chunks(res, role)
         if plan.intent == "CROSS_MODULE_ANALYTICS":
             flow = str(plan.filters.get("bi_flow") or "")
-            if flow == "sales_funnel":
+            if flow == "erp_snapshot":
+                res = compute_erp_snapshot_bi(active_db, role=role, client_id=client_id, company_id=company_id, **pk)
+            elif flow == "directory_counts":
+                res = compute_directory_count_analytics(active_db, role=role, client_id=client_id, company_id=company_id, scope=str(plan.filters.get("directory_scope") or "sellers"), status_filter=plan.filters.get("status"))
+            elif flow == "sales_funnel":
                 res = compute_sales_funnel_bi(active_db, role=role, client_id=client_id, company_id=company_id, **pk)
             elif flow == "revenue_vs_target":
                 res = compute_revenue_vs_target_bi(active_db, role=role, client_id=client_id, company_id=company_id, department=plan.filters.get("department"), **pk)
@@ -342,4 +432,10 @@ def run_planned_query_for_chat(
             return format_analytics_chunks(res, role)
     except PermissionError:
         return []
+    except Exception as exc:
+        if db is None and _is_mongo_network_error(exc):
+            _logger.warning("Planned MongoDB analytics unavailable (%s); falling back to RAG", type(exc).__name__)
+            _trip_mongo_circuit()
+            return []
+        raise
     return []

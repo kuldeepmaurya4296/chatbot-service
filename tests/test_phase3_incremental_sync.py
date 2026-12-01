@@ -615,13 +615,147 @@ def test_sync_retry_repairs_incomplete_indexing(tmp_path: Path, sample_spec: Col
     failing_chroma.delete = chroma.delete
 
     with pytest.raises(RuntimeError):
-        sync_collection_incremental(db, sample_spec, failing_chroma, ckpt_mgr)
+        sync_collection_incremental(db, sample_spec, failing_chroma, ckpt_mgr, batch_size=1)
 
     assert ckpt_mgr.get_watermark(sample_spec.name) is None
 
-    stats = sync_collection_incremental(db, sample_spec, chroma, ckpt_mgr)
+    stats = sync_collection_incremental(db, sample_spec, chroma, ckpt_mgr, batch_size=1)
     assert stats.status == "success"
     assert len(chroma.chunks) == 2
     assert "D1" in ckpt_mgr.get_checkpoint(sample_spec.name).record_hashes
     assert "D2" in ckpt_mgr.get_checkpoint(sample_spec.name).record_hashes
+
+
+def test_batch_checkpoint_resume_skips_committed_batches(tmp_path: Path, sample_spec: CollectionSpec) -> None:
+    """26. Verifies completed batches persist checkpoint hashes so resume skips them without re-upserting."""
+    ckpt_file = tmp_path / "batch_ckpt.json"
+    ckpt_mgr = CheckpointManager(ckpt_file)
+    docs = [{"_id": f"D-{i}", "title": f"Record {i}"} for i in range(5)]
+    db = MockDatabase({sample_spec.name: docs})
+    chroma = MockChromaCollection()
+
+    batch_calls = 0
+
+    def fail_on_second_batch(*args: Any, **kwargs: Any) -> None:
+        nonlocal batch_calls
+        batch_calls += 1
+        if batch_calls >= 2:
+            raise TimeoutError("Persistent batch 2 failure")
+        chroma.upsert(*args, **kwargs)
+
+    flaky_chroma = MagicMock()
+    flaky_chroma.upsert.side_effect = fail_on_second_batch
+    flaky_chroma.get = chroma.get
+    flaky_chroma.delete = chroma.delete
+
+    with pytest.raises(TimeoutError):
+        sync_collection_incremental(db, sample_spec, flaky_chroma, ckpt_mgr, batch_size=2)
+
+    reloaded = CheckpointManager(ckpt_file)
+    ckpt = reloaded.get_checkpoint(sample_spec.name)
+    assert ckpt.last_batch_number == 1
+    assert reloaded.get_watermark(sample_spec.name) is None
+    assert "D-0" in ckpt.record_hashes and "D-1" in ckpt.record_hashes
+    assert "D-2" not in ckpt.record_hashes
+
+    # Resume with healthy Chroma: batch 1 docs are skipped, only remaining 3 docs upserted
+    resumed_stats = sync_collection_incremental(db, sample_spec, chroma, reloaded, batch_size=2)
+    assert resumed_stats.unchanged_documents == 2
+    assert resumed_stats.new_documents == 3
+    assert len(chroma.chunks) == 5
+    assert reloaded.get_watermark(sample_spec.name) is not None
+
+
+def test_failed_batch_continues_and_retry_repairs_failed_docs(tmp_path: Path, sample_spec: CollectionSpec) -> None:
+    """27. Verifies non-fatal batch failures record doc IDs cleanly and retry_failed_documents repairs them."""
+    from app.rag.incremental_sync import retry_failed_documents
+
+    ckpt_file = tmp_path / "failed_retry.json"
+    ckpt_mgr = CheckpointManager(ckpt_file)
+    docs = [{"_id": f"R-{i}", "title": f"Item {i}"} for i in range(4)]
+    db = MockDatabase({sample_spec.name: docs})
+    chroma = MockChromaCollection()
+
+    call_n = 0
+
+    def fail_first_batch(*args: Any, **kwargs: Any) -> None:
+        nonlocal call_n
+        call_n += 1
+        if call_n <= 3:  # Exhaust bounded transient retries on batch 1
+            raise ConnectionError("Temporary connection reset")
+        chroma.upsert(*args, **kwargs)
+
+    partial_chroma = MagicMock()
+    partial_chroma.upsert.side_effect = fail_first_batch
+    partial_chroma.get = chroma.get
+    partial_chroma.delete = chroma.delete
+
+    stats = sync_collection_incremental(
+        db,
+        sample_spec,
+        partial_chroma,
+        ckpt_mgr,
+        batch_size=2,
+        raise_on_batch_error=False,
+    )
+    assert stats.new_documents == 2
+    assert stats.failed_documents == 2
+    assert set(stats.failed_doc_ids) == {"R-0", "R-1"}
+    assert set(ckpt_mgr.get_failed_doc_ids(sample_spec.name)) == {"R-0", "R-1"}
+
+    # Retry failed doc IDs cleanly
+    repaired = retry_failed_documents(db, sample_spec, chroma, ckpt_mgr, batch_size=2)
+    assert repaired == 2
+    assert len(chroma.chunks) == 4
+    assert ckpt_mgr.get_failed_doc_ids(sample_spec.name) == []
+
+
+def test_empty_and_invalid_documents_skipped_cleanly(tmp_path: Path, sample_spec: CollectionSpec) -> None:
+    """28. Verifies empty or non-dict Mongo records are counted as empty/invalid without breaking batch."""
+    ckpt_mgr = CheckpointManager(tmp_path / "empty_skip.json")
+    db = MockDatabase({sample_spec.name: [{}, {"_id": "OK-1", "title": "Valid Record"}]})
+    chroma = MockChromaCollection()
+
+    stats = sync_collection_incremental(db, sample_spec, chroma, ckpt_mgr, batch_size=100)
+    assert stats.empty_or_invalid_documents == 1
+    assert stats.new_documents == 1
+    assert len(chroma.chunks) == 1
+
+
+def test_reconcile_deletions_preserves_projected_identifier_keys(
+    tmp_path: Path, sample_spec: CollectionSpec
+) -> None:
+    """29. Verifies deletion reconciliation projects employeeId/slug/name/title alongside _id."""
+    docs = [
+        {"_id": "u1", "employeeId": "EMP-101", "name": "Alice"},
+        {"slug": "amazon-seo", "title": "Amazon SEO"},
+    ]
+
+    class _ProjectingCol(MockMongoCollection):
+        def find(
+            self,
+            query: dict[str, Any] | None = None,
+            projection: dict[str, Any] | None = None,
+        ) -> list[dict[str, Any]]:
+            if not projection:
+                return list(self.docs)
+            allowed = {k for k, v in projection.items() if v}
+            return [{k: v for k, v in d.items() if k in allowed} for d in self.docs]
+
+    class _ProjectingDB:
+        def __init__(self) -> None:
+            self._col = _ProjectingCol(docs)
+
+        def __getitem__(self, name: str) -> _ProjectingCol:
+            return self._col
+
+    ckpt_mgr = CheckpointManager(tmp_path / "proj_ckpt.json")
+    chroma = MockChromaCollection()
+    stats = sync_collection_incremental(_ProjectingDB(), sample_spec, chroma, ckpt_mgr)  # type: ignore[arg-type]
+
+    assert stats.new_documents == 2
+    assert stats.deleted_documents == 0
+    hashes = ckpt_mgr.get_checkpoint(sample_spec.name).record_hashes
+    assert set(hashes.keys()) == {"EMP-101", "amazon-seo"}
+
 

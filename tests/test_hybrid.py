@@ -22,12 +22,12 @@ def test_bm25_tokenization_preserves_codes_and_numbers() -> None:
 
 def test_employee_bm25_index_excludes_hr_chunks() -> None:
     """Asserts that HR-only documents never enter an employee's BM25 index corpus."""
-    col_name = get_collection_name("hierarchical", 4)
+    col_name = get_collection_name("hierarchical", 50)
     emp_index = get_bm25_index(col_name, role="employee")
 
     assert emp_index.n_docs > 0
     assert all(c.access_level != "hr" for c in emp_index.corpus)
-    assert all(c.source != "hr_benefits.md" for c in emp_index.corpus)
+    assert all(c.source != "mongo:teammembers" for c in emp_index.corpus)
 
     # Keyword search for HR-only terms yields zero hits
     assert emp_index.search("L1 band") == []
@@ -41,7 +41,7 @@ def test_employee_hybrid_retrieval_never_leaks_hr_content() -> None:
         role="employee",
         hybrid_search=True,
     )
-    assert all(c.source != "hr_benefits.md" for c in chunks)
+    assert all(c.source != "mongo:teammembers" for c in chunks)
     assert all(c.access_level != "hr" for c in chunks)
 
 
@@ -53,29 +53,29 @@ def test_hr_role_retrieves_hr_chunks_with_hybrid_search() -> None:
         hybrid_search=True,
     )
     assert len(chunks) > 0
-    assert any(c.source == "hr_benefits.md" for c in chunks)
+    assert any(c.source == "mongo:teammembers" for c in chunks)
 
 
 def test_unknown_role_rejected_by_hybrid_retrieval() -> None:
     """Verifies unknown roles raise PermissionError or return empty results without leaking."""
     with pytest.raises(PermissionError):
-        get_bm25_index(get_collection_name("hierarchical", 4), role="contractor")
+        get_bm25_index(get_collection_name("hierarchical", 50), role="contractor")
 
     assert retrieve("VPN GlobalProtect", role="contractor", hybrid_search=True) == []
 
 
 def test_hybrid_search_keyword_targets() -> None:
-    """Verifies that keyword and code queries hit the expected source documents with hybrid search."""
+    """Verifies that keyword and code queries hit the expected MongoDB sources with hybrid search."""
     vpn_chunks = retrieve("VPN", role="employee", hybrid_search=True)
     assert len(vpn_chunks) > 0
-    assert vpn_chunks[0].source == "it_policies.md"
+    assert vpn_chunks[0].source == "mongo:settings"
 
     sla_chunks = retrieve("SLA P1", role="employee", hybrid_search=True)
     assert len(sla_chunks) > 0
-    assert sla_chunks[0].source == "it_policies.md"
+    assert sla_chunks[0].source == "mongo:settings"
 
     s23_chunks = retrieve("Section 2.3", role="employee", hybrid_search=True)
-    assert any(c.source == "employee_handbook.md" for c in s23_chunks[:3])
+    assert any(c.source == "mongo:companies" for c in s23_chunks[:3])
 
 
 def test_hybrid_search_off_matches_vector_results() -> None:
@@ -137,7 +137,7 @@ def test_hybrid_search_bypasses_low_vector_similarity_when_bm25_matches(
 
     chunks = ret_mod.retrieve("VPN", role="employee", score_threshold=0.80, hybrid_search=True)
     assert len(chunks) > 0
-    assert any("VPN" in c.text or c.source == "it_policies.md" for c in chunks)
+    assert any("VPN" in c.text or c.source == "mongo:settings" for c in chunks)
 
     pure_vec_chunks = ret_mod.retrieve("VPN", role="employee", score_threshold=0.80, hybrid_search=False)
     assert pure_vec_chunks == []
@@ -166,7 +166,7 @@ def test_hybrid_search_fuses_both_vector_and_bm25_candidates(
     chunks = ret_mod.retrieve("Section 2.3", role="employee", score_threshold=0.80, hybrid_search=True)
     sources = [c.source for c in chunks]
     assert "laptop_policy.md" in sources
-    assert any("employee_handbook.md" in s or "it_policies.md" in s for s in sources)
+    assert any("mongo:companies" in s or "mongo:settings" in s for s in sources)
 
 
 def test_hybrid_search_gates_when_both_vector_low_and_bm25_empty(

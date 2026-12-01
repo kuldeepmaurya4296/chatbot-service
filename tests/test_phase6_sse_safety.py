@@ -323,6 +323,7 @@ def test_retrieval_failure_handling(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_validation_failure_handling(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verifies that Phase 4 validation failures are rejected from persistent session storage."""
     from app.orchestration import nodes
+    from app.rag.retriever import RetrievedChunk
     from app.rag.security_validator import ValidationResult
 
     # Force validator to always reject
@@ -331,6 +332,20 @@ def test_validation_failure_handling(monkeypatch: pytest.MonkeyPatch) -> None:
         reasons=["Prompt injection detected in candidate output"],
         cleaned_answer="I cannot fulfill this request.",
         should_retry=False,
+    )
+    monkeypatch.setattr(
+        nodes,
+        "retrieve",
+        lambda *_a, **_k: [
+            RetrievedChunk(
+                text="Internal security settings from MongoDB.",
+                source="mongo:settings",
+                department="operations",
+                access_level="employee",
+                score=0.90,
+                chunk_index=0,
+            )
+        ],
     )
     monkeypatch.setattr(nodes, "validate_grounded_answer", lambda *a, **k: rejected_val)
 

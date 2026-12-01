@@ -20,7 +20,14 @@ import type { UIMessage } from "../src/types/chat.ts";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SafeMarkdown } from "../src/components/SafeMarkdown.ts";
-import { STARTER_PROMPTS, getVisiblePrompts, getRoleAccessibleModules } from "../src/services/promptStarters.ts";
+import {
+  normalizeCodeLanguage,
+  tokenizeCodeLine,
+  formatLatexToUnicode,
+  preprocessMathExpressions,
+  cleanDisplayMarkdown,
+} from "../src/components/markdownHelpers.ts";
+import { STARTER_PROMPTS, getVisiblePrompts, getRoleAccessibleModules, getPersonalizedWelcomeCopy } from "../src/services/promptStarters.ts";
 import {
   getGroupingCategory,
   groupConversationsByDate,
@@ -494,12 +501,12 @@ test("Welcome Lockup: getPersonalizedWelcomeCopy tailors brand pill, greeting, a
   const { getPersonalizedWelcomeCopy } = await import("../src/services/promptStarters.ts");
 
   const anonCopy = getPersonalizedWelcomeCopy("none");
-  assert.equal(anonCopy.brandTag, "Fakhri AI");
+  assert.equal(anonCopy.brandTag, "Enterprise AI");
   assert.equal(anonCopy.heading, "How can I help you today?");
-  assert.match(anonCopy.subtitle, /Fakhri AI/);
+  assert.match(anonCopy.subtitle, /Enterprise AI/);
 
   const opsCopy = getPersonalizedWelcomeCopy("operations", "Zainab Husain");
-  assert.equal(opsCopy.brandTag, "Fakhri AI · Operations");
+  assert.equal(opsCopy.brandTag, "Enterprise AI · Operations");
   assert.equal(opsCopy.heading, "Hi Zainab, how can I help you today?");
   assert.match(opsCopy.subtitle, /operational approvals/i);
 });
@@ -595,8 +602,387 @@ test("Entity Explorer Service: buildEntityEndpointUrl builds clean query paramet
     fmt: "csv",
     relation_name: undefined,
   });
-  assert.equal(exportUrl, "http://127.0.0.1:8000/entities/export?identifier=101&fmt=csv");
+  assert.equal(
+    exportUrl,
+    "http://127.0.0.1:8000/entities/export?identifier=101&fmt=csv"
+  );
 });
+
+test("Theme Manager resolves light, dark, system, and toggle states cleanly", async () => {
+  const {
+    parseThemePreference,
+    detectSystemTheme,
+    resolveEffectiveTheme,
+    getNextToggledTheme,
+    applyDocumentTheme,
+  } = await import("../src/services/themeManager.ts");
+
+  assert.equal(parseThemePreference("dark"), "dark");
+  assert.equal(parseThemePreference("LIGHT"), "light");
+  assert.equal(parseThemePreference("invalid"), "system");
+  assert.equal(parseThemePreference(null), "system");
+
+  assert.equal(detectSystemTheme({ matchMedia: () => ({ matches: true }) }), "dark");
+  assert.equal(detectSystemTheme({ matchMedia: () => ({ matches: false }) }), "light");
+  assert.equal(detectSystemTheme(undefined), "light");
+
+  assert.equal(resolveEffectiveTheme("system", "dark"), "dark");
+  assert.equal(resolveEffectiveTheme("system", "light"), "light");
+  assert.equal(resolveEffectiveTheme("light", "dark"), "light");
+  assert.equal(resolveEffectiveTheme("dark", "light"), "dark");
+
+  assert.equal(getNextToggledTheme("dark"), "light");
+  assert.equal(getNextToggledTheme("light"), "dark");
+
+  // SSR/headless call without document must not throw
+  applyDocumentTheme("dark", "dark");
+});
+
+test("PaginationController covers all 10 ChatGPT-style pagination and Load More edge cases", async () => {
+  const {
+    createPaginationController,
+    formatShowingCounter,
+    DEFAULT_PAGE_SIZE,
+  } = await import("../src/services/paginationController.ts");
+
+  assert.equal(DEFAULT_PAGE_SIZE, 20);
+
+  type MockRow = { _id: string; name: string; status: string };
+  const makeDataset = (n: number): MockRow[] =>
+    Array.from({ length: n }, (_, idx) => ({
+      _id: `id-${idx + 1}`,
+      name: `Record ${String(idx + 1).padStart(3, "0")}`,
+      status: idx % 2 === 0 ? "active" : "inactive",
+    }));
+
+  const makeStaticFetcher =
+    (dataset: MockRow[]) =>
+    async (params: { page: number; limit: number; q: string; status: string; sortDir: "asc" | "desc" }) => {
+      let rows = [...dataset];
+      if (params.status) rows = rows.filter((r) => r.status === params.status);
+      if (params.q) rows = rows.filter((r) => r.name.toLowerCase().includes(params.q.toLowerCase()));
+      if (params.sortDir === "asc") rows.reverse();
+      const start = (params.page - 1) * params.limit;
+      const slice = rows.slice(start, start + params.limit);
+      const totalRecords = rows.length;
+      const totalPages = totalRecords > 0 ? Math.ceil(totalRecords / params.limit) : 0;
+      return {
+        data: slice,
+        pagination: {
+          currentPage: params.page,
+          pageSize: params.limit,
+          totalRecords,
+          totalPages,
+          hasNextPage: totalPages > 0 && params.page < totalPages,
+          hasPreviousPage: totalPages > 0 && params.page > 1,
+        },
+      };
+    };
+
+  // Edge cases 1, 2, 3: 0, 10, and exact 20 records -> no Load More shown
+  for (const size of [0, 10, 20]) {
+    const ctrl = createPaginationController<MockRow>({ fetcher: makeStaticFetcher(makeDataset(size)) });
+    await ctrl.fetchInitial();
+    const st = ctrl.getState();
+    assert.equal(st.items.length, size);
+    assert.equal(st.hasNextPage, false);
+    assert.equal(formatShowingCounter(st.items.length, st.totalRecords), `Showing ${size} of ${size}`);
+  }
+
+  // Edge case 4: 21 records -> 20 then +1 (21 total), then Load More hidden & no-op
+  const ctrl21 = createPaginationController<MockRow>({ fetcher: makeStaticFetcher(makeDataset(21)) });
+  await ctrl21.fetchInitial();
+  assert.equal(ctrl21.getState().items.length, 20);
+  assert.equal(ctrl21.getState().hasNextPage, true);
+  assert.equal(formatShowingCounter(ctrl21.getState().items.length, ctrl21.getState().totalRecords), "Showing 20 of 21");
+  await ctrl21.loadMore();
+  assert.equal(ctrl21.getState().items.length, 21);
+  assert.equal(ctrl21.getState().hasNextPage, false);
+  assert.equal(formatShowingCounter(ctrl21.getState().items.length, ctrl21.getState().totalRecords), "Showing 21 of 21");
+
+  // Edge case 5: 105 records -> 20, 40, 60, 80, 100, 105 batches with zero skipped records
+  const ctrl105 = createPaginationController<MockRow>({ fetcher: makeStaticFetcher(makeDataset(105)) });
+  await ctrl105.fetchInitial();
+  for (const expectedCount of [40, 60, 80, 100, 105]) {
+    assert.equal(ctrl105.getState().hasNextPage, true);
+    await ctrl105.loadMore();
+    assert.equal(ctrl105.getState().items.length, expectedCount);
+  }
+  assert.equal(ctrl105.getState().hasNextPage, false);
+
+  // Edge case 6: API failure during Load More keeps existing 20 records + recovers on retry
+  let failPage2 = true;
+  const baseFetcher60 = makeStaticFetcher(makeDataset(60));
+  const flakyCtrl = createPaginationController<MockRow>({
+    fetcher: async (params) => {
+      if (params.page === 2 && failPage2) throw new Error("Simulated 503 during Load More");
+      return baseFetcher60(params);
+    },
+  });
+  await flakyCtrl.fetchInitial();
+  assert.equal(flakyCtrl.getState().items.length, 20);
+  await flakyCtrl.loadMore();
+  assert.equal(flakyCtrl.getState().items.length, 20);
+  assert.equal(flakyCtrl.getState().currentPage, 1);
+  assert.equal(flakyCtrl.getState().hasNextPage, true);
+  assert.equal(flakyCtrl.getState().loadMoreError, "Simulated 503 during Load More");
+  failPage2 = false;
+  await flakyCtrl.loadMore();
+  assert.equal(flakyCtrl.getState().items.length, 40);
+  assert.equal(flakyCtrl.getState().loadMoreError, null);
+
+  // Edge case 7: Rapid repeated clicks fire only ONE page-2 network request
+  let page2FetchCalls = 0;
+  let releasePage2!: () => void;
+  const rapidCtrl = createPaginationController<MockRow>({
+    fetcher: async (params) => {
+      if (params.page === 2) {
+        page2FetchCalls++;
+        await new Promise<void>((res) => {
+          releasePage2 = res;
+        });
+      }
+      return baseFetcher60(params);
+    },
+  });
+  await rapidCtrl.fetchInitial();
+  const click1 = rapidCtrl.loadMore();
+  const click2 = rapidCtrl.loadMore();
+  const click3 = rapidCtrl.loadMore();
+  assert.equal(page2FetchCalls, 1);
+  releasePage2();
+  await Promise.all([click1, click2, click3]);
+  assert.equal(rapidCtrl.getState().items.length, 40);
+  assert.equal(page2FetchCalls, 1);
+
+  // Edge case 8 & 9: Search while pagination is active + filter & sorting reset stale Load More
+  let releaseSlowPage3!: () => void;
+  const raceFetcher = makeStaticFetcher(makeDataset(100));
+  const searchCtrl = createPaginationController<MockRow>({
+    fetcher: async (params) => {
+      if (params.page === 3 && !params.q) {
+        await new Promise<void>((res) => {
+          releaseSlowPage3 = res;
+        });
+      }
+      return raceFetcher(params);
+    },
+  });
+  await searchCtrl.fetchInitial();
+  await searchCtrl.loadMore(); // now 40 items on page 2
+  const slowP3 = searchCtrl.loadMore(); // starts slow page 3 fetch
+  await searchCtrl.setSearch("005"); // immediately resets pagination while page 3 still in flight
+  releaseSlowPage3();
+  await slowP3;
+  assert.equal(searchCtrl.getState().currentPage, 1);
+  assert.equal(searchCtrl.getState().items.length, 1);
+  assert.equal(searchCtrl.getState().items[0]._id, "id-5");
+
+  await searchCtrl.setSearch("");
+  await searchCtrl.loadMore();
+  assert.equal(searchCtrl.getState().items.length, 40);
+  await searchCtrl.setFilter({ status: "active" });
+  assert.equal(searchCtrl.getState().currentPage, 1);
+  assert.equal(searchCtrl.getState().totalRecords, 50);
+  await searchCtrl.setSort("name", "asc");
+  assert.equal(searchCtrl.getState().currentPage, 1);
+  assert.equal(searchCtrl.getState().items[0]._id, "id-99");
+
+  // Edge case 10: Duplicate records overlapping between page 1 and page 2 are deduplicated
+  const allRows = makeDataset(40);
+  const overlapCtrl = createPaginationController<MockRow>({
+    fetcher: async (params) => {
+      const slice = params.page === 1 ? allRows.slice(0, 20) : allRows.slice(18, 40); // 19 & 20 duplicated
+      return {
+        data: slice,
+        pagination: {
+          currentPage: params.page,
+          pageSize: 20,
+          totalRecords: 40,
+          totalPages: 2,
+          hasNextPage: params.page < 2,
+          hasPreviousPage: params.page > 1,
+        },
+      };
+    },
+  });
+  await overlapCtrl.fetchInitial();
+  await overlapCtrl.loadMore();
+  const ids = overlapCtrl.getState().items.map((r) => r._id);
+  assert.equal(ids.length, 40);
+  assert.equal(new Set(ids).size, 40);
+});
+
+// ============================================================================
+// PHASE 5 TESTS: SYNTAX HIGHLIGHTING, MATH RENDERING, TRUNCATION METADATA
+// ============================================================================
+
+test("Phase 5: normalizeCodeLanguage and tokenizeCodeLine highlight keywords, strings, comments, types", () => {
+  assert.equal(normalizeCodeLanguage("chat-code-token language-TypeScript"), "typescript");
+  assert.equal(normalizeCodeLanguage(undefined), "");
+
+  const pyTokens = tokenizeCodeLine('def calc(x: int) -> str: # compute', "python");
+  assert.ok(pyTokens.some((t) => t.type === "keyword" && t.value === "def"));
+  assert.ok(pyTokens.some((t) => t.type === "type" && t.value === "int"));
+  assert.ok(pyTokens.some((t) => t.type === "type" && t.value === "str"));
+  assert.ok(pyTokens.some((t) => t.type === "comment" && t.value === "# compute"));
+
+  const sqlTokens = tokenizeCodeLine("select name from clients where active = 'yes' -- filter", "sql");
+  assert.ok(sqlTokens.some((t) => t.type === "keyword" && t.value === "select"));
+  assert.ok(sqlTokens.some((t) => t.type === "keyword" && t.value === "from"));
+  assert.ok(sqlTokens.some((t) => t.type === "string" && t.value === "'yes'"));
+  assert.ok(sqlTokens.some((t) => t.type === "comment" && t.value === "-- filter"));
+});
+
+test("Phase 5: SafeMarkdown renders code headers, Copy button, syntax spans, and escapes embedded script tags", () => {
+  const markdown = [
+    "```typescript",
+    "const payload = \"<script>alert(1)</script>\"; // safe",
+    "export function run(): Promise { return Promise.resolve(); }",
+    "```",
+  ].join("\n");
+
+  const html = renderToStaticMarkup(React.createElement(SafeMarkdown, { content: markdown }));
+  assert.ok(html.includes('class="chat-code-header"'));
+  assert.ok(html.includes('class="chat-code-lang">typescript</span>'));
+  assert.ok(html.includes('class="chat-code-copy-btn"'));
+  assert.ok(html.includes(">Copy</button>"));
+  assert.ok(html.includes('class="tok-keyword">const</span>'));
+  assert.ok(html.includes('class="tok-string">'));
+  assert.ok(html.includes('class="tok-comment">// safe</span>'));
+  assert.ok(html.includes('class="tok-type">Promise</span>'));
+  assert.ok(!html.includes("<script>"));
+  assert.ok(html.includes("&lt;script&gt;"));
+});
+
+test("Phase 5: SafeMarkdown renders display and inline math while preserving currency and code blocks", () => {
+  assert.equal(formatLatexToUnicode("\\frac{a + b}{c}"), "(a + b) / c");
+  assert.equal(formatLatexToUnicode("E = mc^2"), "E = mc²");
+
+  const markdown = [
+    "Price is $100 and plan range is $50-$200 per month.",
+    "",
+    "Inline inline-code `$x^2$` stays code, while \\(a^2 + b^2 = c^2\\) and $x_i \\leq y_i$ render as math.",
+    "",
+    "$$\\text{Margin} = \\frac{\\text{Profit}}{\\text{Revenue}} \\times 100\\%$$",
+  ].join("\n");
+
+  const preprocessed = preprocessMathExpressions(markdown);
+  assert.ok(preprocessed.includes("$100"));
+  assert.ok(preprocessed.includes("$50-$200"));
+  assert.ok(preprocessed.includes("`$x^2$`"));
+
+  const html = renderToStaticMarkup(React.createElement(SafeMarkdown, { content: markdown }));
+  assert.ok(html.includes("Price is $100 and plan range is $50-$200 per month."));
+  assert.ok(html.includes('class="chat-inline-code">$x^2$</code>'));
+  assert.ok(html.includes('class="chat-math-inline"'));
+  assert.ok(html.includes("a² + b² = c²"));
+  assert.ok(html.includes("xᵢ ≤ yᵢ"));
+  assert.ok(html.includes('class="chat-math-block"'));
+  assert.ok(html.includes("Margin = Profit / Revenue × 100%"));
+});
+
+test("Phase 5: SafeMarkdown renders headings, bold, italic, nested lists, ordered lists, blockquotes, and tables", () => {
+  const markdown = [
+    "# Architecture Overview",
+    "## Sub Section",
+    "Paragraph with **bold** and *italic* emphasis.",
+    "- Parent bullet",
+    "  - Child bullet",
+    "1. First step",
+    "2. Second step",
+    "> Critical policy note",
+    "",
+    "| Metric | Status |",
+    "|---|---|",
+    "| SLA | Active |",
+  ].join("\n");
+
+  const html = renderToStaticMarkup(React.createElement(SafeMarkdown, { content: markdown }));
+  assert.ok(html.includes("<h1>Architecture Overview</h1>"));
+  assert.ok(html.includes("<h2>Sub Section</h2>"));
+  assert.ok(html.includes("<strong>bold</strong>"));
+  assert.ok(html.includes("<em>italic</em>"));
+  assert.ok(html.includes('<ul class="chat-list-ul">'));
+  assert.ok(html.includes('<ol class="chat-list-ol">'));
+  assert.ok(html.split('<ul class="chat-list-ul">').length >= 3); // outer + nested <ul>
+  assert.ok(html.includes("Child bullet"));
+  assert.ok(html.includes('<blockquote class="chat-blockquote">'));
+  assert.ok(html.includes('class="chat-table"'));
+});
+
+test("Phase 5: parseSSELine preserves truncated and continuation_available metadata", () => {
+  const doneLine =
+    'data: {"done": true, "sources": ["handbook.md"], "truncated": true, "continuation_available": true}';
+  const parsed = parseSSELine(doneLine);
+  assert.deepEqual(parsed, {
+    done: true,
+    sources: ["handbook.md"],
+    truncated: true,
+    continuation_available: true,
+  });
+});
+
+test("ChatGPT-style display cleanup strips inline DOC-k pills, <br> tags, and duplicate Sources footers", () => {
+  const messy = [
+    "Company records (`DOC-1`, `DOC-2`) show 4 active departments:",
+    "",
+    "| Department | Teams |",
+    "| --- | --- |",
+    "| Sales | • PSOA-S<br>• SOA-S (`DOC-2`) |",
+    "| Billing | Included ( [DOC-4] ) |",
+    "",
+    "---",
+    "",
+    "**Sources:** `DOC-1`, `DOC-2`, `DOC-4`",
+  ].join("\n");
+
+  const cleanedWithPills = cleanDisplayMarkdown(messy, true);
+  assert.equal(/DOC-\d+/i.test(cleanedWithPills), false);
+  assert.equal(/<br/i.test(cleanedWithPills), false);
+  assert.ok(cleanedWithPills.includes("| Sales | • PSOA-S • SOA-S |"));
+  assert.ok(cleanedWithPills.includes("| Billing | Included |"));
+  assert.equal(/Sources:/i.test(cleanedWithPills), false);
+
+  // Without pills, trailing Sources: line stays intact for inline reading
+  const cleanedNoPills = cleanDisplayMarkdown("Verified answer (`DOC-1`).\n\nSources: mongo:users", false);
+  assert.equal(cleanedNoPills, "Verified answer.\n\nSources: mongo:users");
+
+  // Hardened edge cases: &lt;br&gt;, cell-edge <br>, (DOC-1 & DOC-2), and empty Sources: after DOC removal
+  const edge = [
+    "Fact confirmed (`DOC-1` & `DOC-2`) and checked (per DOC-3) with ETA: 7 days (mongo:settings).",
+    "| Col | Val |",
+    "| --- | --- |",
+    "| A | <br>Item 1&lt;br/&gt;• Item 2<br> |",
+    "",
+    "Sources: `DOC-1`, `DOC-2`",
+  ].join("\n");
+  const cleanedEdge = cleanDisplayMarkdown(edge, false);
+  assert.equal(/DOC-\d+/i.test(cleanedEdge), false);
+  assert.equal(/(?:<|&lt;)br/i.test(cleanedEdge), false);
+  assert.equal(cleanedEdge.includes("(mongo:settings)"), false);
+  assert.ok(cleanedEdge.includes("| A | Item 1 • Item 2 |"));
+  assert.equal(/Sources:/i.test(cleanedEdge), false);
+});
+
+test("Dynamic workspace branding adapts welcome copy and custom starter prompts cleanly", () => {
+  const customCopy = getPersonalizedWelcomeCopy("hr", "Riya Patel", "Acme AI");
+  assert.equal(customCopy.brandTag, "Acme AI · HR");
+  assert.equal(customCopy.heading, "Hi Riya, how can I help you today?");
+  assert.match(customCopy.subtitle, /Acme AI assistant/i);
+
+  const customPrompts = [
+    { id: "p1", category: "OPS", title: "Warehouses", prompt: "List warehouses", icon: "📦", allowedRoles: ["operations"] },
+    { id: "p2", category: "GEN", title: "Company Policies", prompt: "Show policies", icon: "📖", allowedRoles: ["*"] },
+  ];
+  const empVisible = getVisiblePrompts("employee", customPrompts);
+  assert.equal(empVisible.length, 1);
+  assert.equal(empVisible[0].id, "p2");
+
+  const opsVisible = getVisiblePrompts("operations", customPrompts);
+  assert.equal(opsVisible.length, 2);
+});
+
 
 
 

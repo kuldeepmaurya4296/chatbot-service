@@ -65,8 +65,12 @@ export const STARTER_PROMPTS: StarterPromptItem[] = [
 /**
  * Filter starter prompts based on user's active role.
  */
-export function getVisiblePrompts(activeRole: string = "none"): StarterPromptItem[] {
-  return STARTER_PROMPTS.filter((item) => {
+export function getVisiblePrompts(
+  activeRole: string = "none",
+  customPrompts?: StarterPromptItem[]
+): StarterPromptItem[] {
+  const source = customPrompts && customPrompts.length > 0 ? customPrompts : STARTER_PROMPTS;
+  return source.filter((item) => {
     if (item.allowedRoles.includes("*")) return true;
     if (activeRole === "super-admin" || activeRole === "founder") return true;
     return item.allowedRoles.includes(activeRole);
@@ -137,16 +141,18 @@ const ROLE_WELCOME_CONTEXT: Record<string, { roleLabel: string; scopeSummary: st
 /** Returns brand-aligned welcome badge label, heading, and subtitle personalized for active role and user. */
 export function getPersonalizedWelcomeCopy(
   activeRole: string = "none",
-  activePersonaName?: string
+  activePersonaName?: string,
+  brandName: string = "Enterprise AI"
 ): WelcomeCopy {
   const roleMeta = ROLE_WELCOME_CONTEXT[activeRole];
   const firstName = activePersonaName?.trim().split(/\s+/)[0] || "";
+  const resolvedBrand = (brandName || "Enterprise AI").trim();
 
   return {
-    brandTag: roleMeta ? `Fakhri AI · ${roleMeta.roleLabel}` : "Fakhri AI",
+    brandTag: roleMeta ? `${resolvedBrand} · ${roleMeta.roleLabel}` : resolvedBrand,
     heading: firstName ? `Hi ${firstName}, how can I help you today?` : "How can I help you today?",
     subtitle: roleMeta
-      ? `Your Fakhri AI assistant for ${roleMeta.scopeSummary}.`
-      : "Your intelligent Fakhri AI assistant for company knowledge, policies, and operations.",
+      ? `Your ${resolvedBrand} assistant for ${roleMeta.scopeSummary}.`
+      : `Your intelligent ${resolvedBrand} assistant for company knowledge, policies, and operations.`,
   };
 }

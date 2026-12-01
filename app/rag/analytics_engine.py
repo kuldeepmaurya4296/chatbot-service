@@ -602,6 +602,16 @@ def compute_kpi_analytics(
     if truncated:
         warnings.append("KPI scan hit safety cap.")
 
+    # Live RBAC-checked inventory counts across related KPI collections
+    kpi_collection_counts: dict[str, int] = {}
+    for kcol in ("kpidefinitions", "kpiassignments", "kpitargets", "kpiperformancerecords", "kpiperiods", "scoresnapshots", "kpicorrections"):
+        if _can_read(kcol, role):
+            try:
+                docs_c, _ = _fetch_scoped(active_db, kcol, {}, role, client_id, company_id, limit=5000)
+                kpi_collection_counts[f"{kcol}_count"] = len(docs_c)
+            except Exception:
+                pass
+
     return AnalyticsResult(
         metric_family="kpi_analytics",
         currency="INR" if any(row["unit"] == "₹" for row in by_kpi) else "Mixed",
@@ -617,9 +627,163 @@ def compute_kpi_analytics(
             "weighted_achievement_percent": str(w_avg),
             "aggregate_target_sum": str(quantize_inr(target_sum)),
             "aggregate_actual_sum": str(quantize_inr(actual_sum)),
+            **kpi_collection_counts,
         },
         breakdowns={"kpi_records": by_kpi[:40]},
         data_coverage={"scanned_records": len(recs), "matched_records": matched_cnt, "no_data_records": no_data_cnt},
+        warnings=warnings,
+        completeness_status="partial" if truncated else "complete",
+    )
+
+
+_INACTIVE_STATUSES: frozenset[str] = frozenset({
+    "inactive", "disabled", "churned", "suspended", "cancelled", "canceled", "archived",
+})
+
+
+_COUNT_SCOPE_TABLES: dict[str, tuple[tuple[str, str, dict[str, Any]], ...]] = {
+    "sellers": (
+        ("users", "seller_client_users", {"role": "client"}),
+        ("clientaccounts", "clientaccounts", {}),
+        ("clientcompanies", "clientcompanies", {}),
+    ),
+    "staff": (("users", "staff_users", {"role": {"$ne": "client"}}),),
+    "org": (
+        ("departments", "departments", {}),
+        ("teams", "teams", {}),
+    ),
+    "tasks": (("tasks", "tasks", {}),),
+    "leads": (("leads", "leads", {}),),
+    "tickets": (("supporttickets", "supporttickets", {}),),
+    "applications": (("jobapplications", "job_applications", {}),),
+}
+
+
+def _summarize_active_buckets(
+    docs: list[dict[str, Any]],
+    *,
+    compute_overdue: bool = False,
+    now_utc: datetime | None = None,
+) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    """Counts active, non-active, unspecified, overdue, and exact status labels across documents."""
+    active = non_active = unspecified = overdue = 0
+    ref_now = now_utc or datetime.now(timezone.utc)
+    status_counts: dict[str, int] = {}
+    for d in docs:
+        st_raw = str(d.get("status") or "").strip().lower()
+        is_act = d.get("isActive")
+        label = st_raw or ("active" if is_act is True else ("inactive" if is_act is False else "unspecified"))
+        status_counts[label] = status_counts.get(label, 0) + 1
+        if is_act is False or st_raw in _INACTIVE_STATUSES:
+            non_active += 1
+        elif is_act is True or st_raw == "active":
+            active += 1
+        else:
+            unspecified += 1
+        if compute_overdue and st_raw not in {"completed", "cancelled", "canceled", "closed", "resolved"}:
+            due = _as_utc_dt(d.get("dueDate")) or _as_utc_dt(d.get("dueDateAt"))
+            if due is not None and due < ref_now:
+                overdue += 1
+    counts = {"total": len(docs), "active": active, "non_active": non_active, "unspecified": unspecified, "overdue": overdue}
+    rows = [{"status": k, "count": v} for k, v in sorted(status_counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return counts, rows
+
+
+def compute_directory_count_analytics(
+    db: Database[dict[str, Any]] | None = None,
+    *,
+    role: str,
+    client_id: str | None = None,
+    company_id: str | None = None,
+    scope: str = "sellers",
+    status_filter: str | None = None,
+) -> AnalyticsResult:
+    """Computes live RBAC-guarded totals and status breakdowns across sellers, staff, tasks, leads, or tickets."""
+    active_db = db if db is not None else _get_read_db()
+    if active_db is None:
+        return AnalyticsResult(metric_family="directory_counts", currency="N/A", unit="Records", completeness_status="unavailable")
+    if role.lower() == "client":
+        return _access_denied_result("directory_counts", ["users", "clientaccounts"], "Company-wide directory and operational counts are restricted to internal roles.")
+    if getattr(settings, "require_tenant_isolation", False) and not company_id:
+        return _access_denied_result("directory_counts", ["users"], "Missing required company_id claim.")
+
+    specs = _COUNT_SCOPE_TABLES.get(scope, _COUNT_SCOPE_TABLES["sellers"])
+    source_cols = list(dict.fromkeys(col for col, _p, _q in specs))
+    summary: dict[str, Any] = {}
+    breakdowns: dict[str, list[dict[str, Any]]] = {}
+    warnings: list[str] = []
+    truncated = False
+    scanned = 0
+    is_people_scope = scope in ("sellers", "staff")
+
+    try:
+        for col, prefix, base_q in specs:
+            if col != source_cols[0] and not _can_read(col, role):
+                continue
+            docs, col_trunc = _fetch_scoped(active_db, col, base_q, role, client_id, company_id, limit=25000)
+            truncated = truncated or col_trunc
+            scanned += len(docs)
+            counts, rows = _summarize_active_buckets(docs, compute_overdue=(col == "tasks"))
+            summary[f"{prefix}_total"] = counts["total"]
+            if is_people_scope:
+                summary[f"{prefix}_active"] = counts["active"]
+                summary[f"{prefix}_non_active"] = counts["non_active"]
+                if counts["unspecified"]:
+                    summary[f"{prefix}_unspecified"] = counts["unspecified"]
+            elif col == "tasks" and counts["overdue"]:
+                summary[f"{prefix}_overdue"] = counts["overdue"]
+            if status_filter:
+                st_low = status_filter.strip().lower()
+                if st_low == "overdue":
+                    summary[f"{prefix}_requested_overdue"] = counts["overdue"]
+                else:
+                    matched_st = next((r["count"] for r in rows if r["status"] == st_low), 0)
+                    summary[f"{prefix}_status_{st_low}"] = matched_st
+            if col == "clientaccounts":
+                mkt_counts: dict[str, int] = {}
+                for doc in docs:
+                    mkt = str(doc.get("marketplace") or "Unspecified").strip()
+                    mkt_counts[mkt] = mkt_counts.get(mkt, 0) + 1
+                breakdowns["clientaccounts_by_marketplace"] = [
+                    {"marketplace": k, "count": v}
+                    for k, v in sorted(mkt_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+                ]
+            if scope == "staff" and col == "users":
+                role_counts: dict[str, int] = {}
+                execs: list[dict[str, Any]] = []
+                for doc in docs:
+                    r_val = str(doc.get("role") or "unknown").strip()
+                    role_counts[r_val] = role_counts.get(r_val, 0) + 1
+                    if r_val.lower() in ("super-admin", "superadmin", "founder"):
+                        execs.append({
+                            "name": str(doc.get("name") or "N/A"),
+                            "role": r_val,
+                            "designation": str(doc.get("designation") or doc.get("adminRole") or r_val),
+                            "email": str(doc.get("email") or "N/A"),
+                            "employeeId": str(doc.get("employeeId") or "N/A"),
+                        })
+                breakdowns["staff_by_role"] = [
+                    {"role": k, "count": v} for k, v in sorted(role_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+                ]
+                if execs:
+                    breakdowns["executive_super_admins"] = execs
+            breakdowns[f"{prefix}_by_status"] = rows
+    except PermissionError as exc:
+        return _access_denied_result("directory_counts", source_cols, str(exc))
+
+    if truncated:
+        warnings.append("Directory scan hit safety cap; totals reflect partial batch.")
+    return AnalyticsResult(
+        metric_family="directory_counts",
+        currency="N/A",
+        unit="Records",
+        calculation_basis=f"Live non-deleted count and status breakdown for scope={scope} over authorized collections.",
+        date_range={"label": "Live Snapshot"},
+        applied_filters={"scope": scope, "status": status_filter},
+        source_collections=source_cols,
+        summary=summary,
+        breakdowns=breakdowns,
+        data_coverage={"scanned_records": scanned},
         warnings=warnings,
         completeness_status="partial" if truncated else "complete",
     )
@@ -652,7 +816,12 @@ def format_analytics_chunks(result: AnalyticsResult, role: str) -> list[Retrieve
     for b_name, rows in result.breakdowns.items():
         if rows:
             lines.append(f"### Breakdown: {b_name} ({len(rows)} rows)")
-            lines.extend(f"- {row}" for row in rows[:20])
+            for row in rows[:20]:
+                fmt_row = {
+                    k: (format_inr(to_decimal(v)) if isinstance(v, str) and (k == "amount_inr" or k.endswith("_inr")) else v)
+                    for k, v in row.items()
+                }
+                lines.append(f"- {fmt_row}")
     if result.warnings:
         lines.append("### Data Validation & Coverage Warnings")
         lines.extend(f"- {w}" for w in result.warnings[:15])
@@ -664,6 +833,7 @@ __all__ = [
     "FiscalPeriod",
     "GSTValidationSummary",
     "NormalizedAmount",
+    "compute_directory_count_analytics",
     "compute_invoice_analytics",
     "compute_kpi_analytics",
     "compute_subscription_metrics",

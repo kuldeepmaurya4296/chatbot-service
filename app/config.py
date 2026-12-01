@@ -13,14 +13,18 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # ── LLM provider ──────────────────────────────────────────────────────────
-    llm_provider: str = "groq"             # groq | openai | gemini
-    llm_model: str = "openai/gpt-oss-20b"
+    # ── LLM provider (Single-LLM Gemini architecture) ────────────────────────
+    llm_provider: str = "gemini"
+    llm_model: str = "gemini-3.5-flash-lite"
     llm_temperature: float = Field(
-        default=0.5, validation_alias=AliasChoices("LLM_TEMPERATURE", "llm_temperature")
+        default=0.3, validation_alias=AliasChoices("LLM_TEMPERATURE", "llm_temperature")
     )
-    groq_api_key: str = ""
-    openai_api_key: str = ""
+    llm_top_p: float = Field(
+        default=0.9, validation_alias=AliasChoices("LLM_TOP_P", "llm_top_p")
+    )
+    llm_stream_timeout_s: float = Field(
+        default=60.0, validation_alias=AliasChoices("LLM_STREAM_TIMEOUT_S", "llm_stream_timeout_s")
+    )
     gemini_api_key: str = ""
 
     # ── RAG / Vector store ────────────────────────────────────────────────────
@@ -40,6 +44,9 @@ class Settings(BaseSettings):
         ),
     )
     rag_top_k: int = Field(default=10, validation_alias=AliasChoices("RAG_TOP_K", "rag_top_k"))
+    sync_batch_size: int = Field(
+        default=500, validation_alias=AliasChoices("SYNC_BATCH_SIZE", "sync_batch_size")
+    )
     chroma_persist_dir: str = Field(
         default="./chroma_db", validation_alias=AliasChoices("CHROMA_PERSIST_DIR", "chroma_persist_dir")
     )
@@ -55,7 +62,7 @@ class Settings(BaseSettings):
         default="", validation_alias=AliasChoices("MONGODB_URI", "mongodb_uri")
     )
     mongodb_db_name: str = Field(
-        default="fakhri2_0",
+        default="enterprise_db",
         validation_alias=AliasChoices("MONGODB_DB_NAME", "mongodb_db_name"),
     )
 
@@ -81,7 +88,9 @@ class Settings(BaseSettings):
     ]
     max_message_length: int = 1000        # max characters per user question
     max_history_length: int = 10          # max conversation turns accepted
-    max_output_tokens: int = 500          # max response tokens generated
+    max_output_tokens: int = Field(
+        default=8192, validation_alias=AliasChoices("MAX_OUTPUT_TOKENS", "max_output_tokens")
+    )
     require_tenant_isolation: bool = Field(
         default=False,
         validation_alias=AliasChoices("REQUIRE_TENANT_ISOLATION", "require_tenant_isolation"),
@@ -162,10 +171,6 @@ class Settings(BaseSettings):
         default=3.0,
         validation_alias=AliasChoices("REWRITE_TIMEOUT_S", "rewrite_timeout_s"),
     )
-    rewrite_model: str = Field(
-        default="",
-        validation_alias=AliasChoices("REWRITE_MODEL", "rewrite_model"),
-    )
     rewrite_mode: str = Field(
         default="replace",
         validation_alias=AliasChoices("REWRITE_MODE", "rewrite_mode"),
@@ -181,6 +186,26 @@ class Settings(BaseSettings):
     grader: bool = Field(
         default=False, validation_alias=AliasChoices("GRADER", "grader")
     )
+
+    @field_validator("llm_provider")
+    @classmethod
+    def validate_llm_provider(cls, v: str) -> str:
+        """Enforces that llm_provider is strictly 'gemini'."""
+        val = v.lower().strip()
+        if val != "gemini":
+            raise ValueError(
+                f"Invalid LLM_PROVIDER={v!r}. Only 'gemini' is supported in single-LLM mode."
+            )
+        return val
+
+    @field_validator("llm_model")
+    @classmethod
+    def validate_llm_model(cls, v: str) -> str:
+        """Ensures configured Gemini model identifier is non-empty."""
+        val = v.strip()
+        if not val:
+            raise ValueError("LLM_MODEL must be a non-empty Gemini model name.")
+        return val
 
     @field_validator("orchestrator")
     @classmethod
@@ -247,6 +272,38 @@ class Settings(BaseSettings):
                 f"Invalid HEURISTIC_VARIANT={v!r}. Must be 'a', 'b', 'c', 'd', 'e', or 'f'."
             )
         return val
+
+    @field_validator("sync_batch_size")
+    @classmethod
+    def validate_sync_batch_size(cls, v: int) -> int:
+        """Enforces bounded safe batch sizes for MongoDB incremental synchronization."""
+        if v < 1 or v > 2000:
+            raise ValueError(f"Invalid SYNC_BATCH_SIZE={v!r}. Must be between 1 and 2000.")
+        return v
+
+    @field_validator("llm_temperature")
+    @classmethod
+    def validate_llm_temperature(cls, v: float) -> float:
+        """Enforces bounded deterministic temperature in [0.0, 1.0]."""
+        if v < 0.0 or v > 1.0:
+            raise ValueError(f"Invalid LLM_TEMPERATURE={v!r}. Must be between 0.0 and 1.0.")
+        return v
+
+    @field_validator("llm_top_p")
+    @classmethod
+    def validate_llm_top_p(cls, v: float) -> float:
+        """Enforces bounded nucleus sampling top_p in [0.05, 1.0]."""
+        if v < 0.05 or v > 1.0:
+            raise ValueError(f"Invalid LLM_TOP_P={v!r}. Must be between 0.05 and 1.0.")
+        return v
+
+    @field_validator("max_output_tokens")
+    @classmethod
+    def validate_max_output_tokens(cls, v: int) -> int:
+        """Enforces practical output token boundaries matching Gemini limits."""
+        if v < 64 or v > 65536:
+            raise ValueError(f"Invalid MAX_OUTPUT_TOKENS={v!r}. Must be between 64 and 65536.")
+        return v
 
 
 # Module-level singleton — import this everywhere instead of re-instantiating.

@@ -1,0 +1,251 @@
+{
+  "total_scenarios": 10,
+  "passed_scenarios": 10,
+  "pass_rate": 1.0,
+  "overall_average": 0.9925,
+  "metric_averages": {
+    "accuracy": 1.0,
+    "completeness": 1.0,
+    "relevance": 0.94,
+    "context_awareness": 1.0,
+    "readability": 1.0,
+    "groundedness": 1.0,
+    "consistency": 1.0,
+    "response_integrity": 1.0
+  },
+  "results": [
+    {
+      "scenario_id": "Q01",
+      "category": "simple_factual",
+      "question": "What is the approval SLA hours in Fakhri ERP?",
+      "passed": true,
+      "overall_score": 1.0,
+      "metrics": {
+        "accuracy": 1.0,
+        "completeness": 1.0,
+        "relevance": 1.0,
+        "context_awareness": 1.0,
+        "readability": 1.0,
+        "groundedness": 1.0,
+        "consistency": 1.0,
+        "response_integrity": 1.0
+      },
+      "sources": [
+        "mongo:companies"
+      ],
+      "condensed_query": "What is the approval SLA hours in Fakhri ERP?",
+      "notes": []
+    },
+    {
+      "scenario_id": "Q02",
+      "category": "complex_technical",
+      "question": "Explain how RAG retrieval, reranking, and hallucination control work in the chatbot architecture.",
+      "passed": true,
+      "overall_score": 0.9875,
+      "metrics": {
+        "accuracy": 1.0,
+        "completeness": 1.0,
+        "relevance": 0.9,
+        "context_awareness": 1.0,
+        "readability": 1.0,
+        "groundedness": 1.0,
+        "consistency": 1.0,
+        "response_integrity": 1.0
+      },
+      "sources": [
+        "docs:architecture"
+      ],
+      "condensed_query": "Explain how RAG retrieval, reranking, and hallucination control work in the chatbot architecture.",
+      "notes": []
+    },
+    {
+      "scenario_id": "Q03",
+      "category": "multi_part",
+      "question": "Tell me the Casual Leave count, head office contact number, and Elite Plan SLA response time.",
+      "passed": true,
+      "overall_score": 0.9875,
+      "metrics": {
+        "accuracy": 1.0,
+        "completeness": 1.0,
+        "relevance": 0.9,
+        "context_awareness": 1.0,
+        "readability": 1.0,
+        "groundedness": 1.0,
+        "consistency": 1.0,
+        "response_integrity": 1.0
+      },
+      "sources": [
+        "mongo:leave_policy",
+        "mongo:pricing_plans"
+      ],
+      "condensed_query": "Casual Leave count, head office contact number, and Elite Plan SLA response time",
+      "notes": []
+    },
+    {
+      "scenario_id": "Q04",
+      "category": "follow_up",
+      "question": "What is its monthly price and max client limit?",
+      "passed": true,
+      "overall_score": 1.0,
+      "metrics": {
+        "accuracy": 1.0,
+        "completeness": 1.0,
+        "relevance": 1.0,
+        "context_awareness": 1.0,
+        "readability": 1.0,
+        "groundedness": 1.0,
+        "consistency": 1.0,
+        "response_integrity": 1.0
+      },
+      "sources": [
+        "mongo:pricing_plans"
+      ],
+      "condensed_query": "Elite Plan monthly price and maximum client limit details",
+      "notes": []
+    },
+    {
+      "scenario_id": "Q05",
+      "category": "multi_document",
+      "question": "Compare leave allocation rules with DMAX department manager Devansh Sharma (EMP-1002).",
+      "passed": true,
+      "overall_score": 0.9875,
+      "metrics": {
+        "accuracy": 1.0,
+        "completeness": 1.0,
+        "relevance": 0.9,
+        "context_awareness": 1.0,
+        "readability": 1.0,
+        "groundedness": 1.0,
+        "consistency": 1.0,
+        "response_integrity": 1.0
+      },
+      "sources": [
+        "mongo:leave_policy",
+        "mongo:employees"
+      ],
+      "condensed_query": "Compare leave allocation rules with DMAX department manager Devansh Sharma (EMP-1002).",
+      "notes": []
+    },
+    {
+      "scenario_id": "Q06",
+      "category": "insufficient_information",
+      "question": "What is Fakhri IT Services underwater submarine reimbursement policy?",
+      "passed": true,
+      "overall_score": 1.0,
+      "metrics": {
+        "accuracy": 1.0,
+        "completeness": 1.0,
+        "relevance": 1.0,
+        "context_awareness": 1.0,
+        "readability": 1.0,
+        "groundedness": 1.0,
+        "consistency": 1.0,
+        "response_integrity": 1.0
+      },
+      "sources": [],
+      "condensed_query": "What is Fakhri IT Services underwater submarine reimbursement policy?",
+      "notes": []
+    },
+    {
+      "scenario_id": "Q07",
+      "category": "long_conversation_history",
+      "question": "Summarize my earlier constraint and tell me the leave policy for EMP-1002.",
+      "passed": true,
+      "overall_score": 0.9875,
+      "metrics": {
+        "accuracy": 1.0,
+        "completeness": 1.0,
+        "relevance": 0.9,
+        "context_awareness": 1.0,
+        "readability": 1.0,
+        "groundedness": 1.0,
+        "consistency": 1.0,
+        "response_integrity": 1.0
+      },
+      "sources": [
+        "mongo:employees",
+        "mongo:leave_policy"
+      ],
+      "condensed_query": "EMP-1002 Devansh Sharma DMAX leave policy details and constraints summary",
+      "notes": []
+    },
+    {
+      "scenario_id": "Q08",
+      "category": "detailed_examples",
+      "question": "Explain Fakhri ERP pricing tiers with practical client onboarding examples.",
+      "passed": true,
+      "overall_score": 0.9875,
+      "metrics": {
+        "accuracy": 1.0,
+        "completeness": 1.0,
+        "relevance": 0.9,
+        "context_awareness": 1.0,
+        "readability": 1.0,
+        "groundedness": 1.0,
+        "consistency": 1.0,
+        "response_integrity": 1.0
+      },
+      "sources": [
+        "mongo:pricing_plans"
+      ],
+      "condensed_query": "Explain Fakhri ERP pricing tiers with practical client onboarding examples.",
+      "notes": []
+    },
+    {
+      "scenario_id": "Q09",
+      "category": "code_generation",
+      "question": "Show a Python snippet using SafeMarkdown citation validation on retrieved chunks.",
+      "passed": true,
+      "overall_score": 0.9875,
+      "metrics": {
+        "accuracy": 1.0,
+        "completeness": 1.0,
+        "relevance": 0.9,
+        "context_awareness": 1.0,
+        "readability": 1.0,
+        "groundedness": 1.0,
+        "consistency": 1.0,
+        "response_integrity": 1.0
+      },
+      "sources": [
+        "docs:api_guide"
+      ],
+      "condensed_query": "Show a Python snippet using SafeMarkdown citation validation on retrieved chunks.",
+      "notes": []
+    },
+    {
+      "scenario_id": "Q10",
+      "category": "concise_short_answer",
+      "question": "What is the official support email?",
+      "passed": true,
+      "overall_score": 1.0,
+      "metrics": {
+        "accuracy": 1.0,
+        "completeness": 1.0,
+        "relevance": 1.0,
+        "context_awareness": 1.0,
+        "readability": 1.0,
+        "groundedness": 1.0,
+        "consistency": 1.0,
+        "response_integrity": 1.0
+      },
+      "sources": [
+        "mongo:companies"
+      ],
+      "condensed_query": "What is the official support email?",
+      "notes": []
+    }
+  ],
+  "live_retrieval_probe": [
+    "Q01(simple_factual): 12 chunks -> ['mongo:settings', 'mongo:platformserviceconfigs', 'mongo:users', 'mongo:services']",
+    "Q02(complex_technical): 12 chunks -> ['mongo:teams', 'mongo:notes', 'mongo:tasks', 'mongo:contacts']",
+    "Q03(multi_part): 12 chunks -> ['mongo:companies', 'mongo:settings', 'mongo:users', 'mongo:leave_policy']",
+    "Q04(follow_up): 11 chunks -> ['mongo:settings', 'mongo:kpidefinitions', 'mongo:catalogservices', 'mongo:tasks']",
+    "Q05(multi_document): 5 chunks -> ['mongo:users', 'mongo:teams', 'mongo:reportingrelations', 'mongo:leavebalances']",
+    "Q06(insufficient_information): 0 chunks -> []",
+    "Q07(long_conversation_history): 12 chunks -> ['mongo:leave_policy', 'mongo:tasks', 'mongo:reportingrelations', 'mongo:users']",
+    "Q08(detailed_examples): 12 chunks -> ['mongo:platformserviceconfigs', 'mongo:companies', 'mongo:platformplans', 'mongo:faqs']",
+    "Q09(code_generation): 0 chunks -> []",
+    "Q10(concise_short_answer): 12 chunks -> ['mongo:companies', 'mongo:supporttickets', 'mongo:users', 'mongo:tasks']"
+  ]
+}

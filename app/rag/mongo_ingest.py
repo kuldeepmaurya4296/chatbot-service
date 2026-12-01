@@ -15,6 +15,7 @@ from app.rag.mongo_catalog import (
     APPROVED_COLLECTIONS,
     CollectionSpec,
     audit_mongo_collections,
+    get_effective_approved_collections,
 )
 from app.rag.mongo_serializer import serialize_mongo_document
 from app.rag.record_chunker import MongoChunk, chunk_record, compute_content_hash
@@ -42,28 +43,38 @@ def _clean_html(raw_html: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _active_company_name(db: Database[dict[str, Any]]) -> str:
+    """Returns active company name from MongoDB companies collection or safe fallback."""
+    comp = db["companies"].find_one({}, {"name": 1, "companyName": 1}) if "companies" in db.list_collection_names() else None
+    if isinstance(comp, dict):
+        name = str(comp.get("name") or comp.get("companyName") or "").strip()
+        if name:
+            return name
+    return str(settings.mongodb_db_name or "Company ERP").strip()
+
+
 def _format_companies(db: Database[dict[str, Any]]) -> list[str]:
     """Formats corporate profile, address, contacts, stats, and badges from MongoDB companies collection."""
     comp = db["companies"].find_one()
     if not comp:
         return []
 
-    name = str(comp.get("name", "Fakhri IT Services")).strip()
-    legal_name = str(comp.get("legalEntityName", "CONTINENTAL MERCANTILE ECOMMERCE GROUP")).strip()
-    tagline = str(comp.get("tagline", "Scaling Brands Online")).strip()
-    est = str(comp.get("established", "2016")).strip()
-    desc = str(comp.get("description", "")).strip()
+    name = str(comp.get("name") or comp.get("companyName") or _active_company_name(db)).strip()
+    legal_name = str(comp.get("legalEntityName") or name).strip()
+    tagline = str(comp.get("tagline") or "").strip()
+    est = str(comp.get("established") or "N/A").strip()
+    desc = str(comp.get("description") or "").strip()
 
     contact = comp.get("contact") or {}
     addr = contact.get("address") or {}
-    full_addr = addr.get("full") or f"{addr.get('street', '')}, {addr.get('city', '')}"
+    full_addr = addr.get("full") or ", ".join(p for p in (addr.get("street", ""), addr.get("city", "")) if p) or "N/A"
     phone = contact.get("phone") or {}
-    pri_phone, sec_phone = phone.get("primary", "+91 91091 41036"), phone.get("secondary", "+91 9203675004")
-    whatsapp = phone.get("whatsapp", "9109141036")
+    pri_phone, sec_phone = phone.get("primary") or "N/A", phone.get("secondary") or "N/A"
+    whatsapp = phone.get("whatsapp") or "N/A"
     email = contact.get("email") or {}
-    info_e, sup_e = email.get("info", "info@fakhriitservices.com"), email.get("support", "support@fakhriitservices.com")
+    info_e, sup_e = email.get("info") or "N/A", email.get("support") or "N/A"
     hours = contact.get("hours") or {}
-    wk_hours = hours.get("weekdays", "Monday - Friday: 10:00 AM - 6:00 PM (IST)")
+    wk_hours = hours.get("weekdays") or "Standard Business Hours"
 
     stats = [f"- **{s.get('label')}**: {s.get('value')} ({s.get('description', '')})" for s in comp.get("stats") or []]
     badges = [f"- **{b.get('title')}**: {b.get('subtitle', '')}" for b in comp.get("badges") or []]
@@ -71,55 +82,60 @@ def _format_companies(db: Database[dict[str, Any]]) -> list[str]:
 
     doc = (
         f"# Official Company Profile: {name} ({legal_name})\n\n"
-        f"**Brand Name**: {name} IT Services\n"
+        f"**Brand Name**: {name}\n"
         f"**Official Corporate / Legal Entity Name**: {legal_name}\n"
-        f"**Tagline**: {tagline} | **Established Year**: {est} (15+ Years Industry Experience)\n"
-        f"**Company Overview**: {desc}\n\n"
-        f"### Head Office Address & Contact Numbers\n"
+        + (f"**Tagline**: {tagline} | " if tagline else "")
+        + f"**Established Year**: {est}\n"
+        + (f"**Company Overview**: {desc}\n\n" if desc else "\n")
+        + f"### Head Office Address & Contact Numbers\n"
         f"- **Head Office Address**: {full_addr}\n"
         f"- **Primary Phone**: {pri_phone} | **Secondary**: {sec_phone}\n"
         f"- **Official WhatsApp**: {whatsapp}\n"
         f"- **Official Emails**: {info_e} | {sup_e}\n"
         f"- **Office Working Hours**: {wk_hours}\n\n"
-        f"### Key Statistics & Track Record\n" + "\n".join(stats) + "\n\n"
-        f"### Official Badges & Recognitions\n" + "\n".join(badges) + "\n\n"
-        f"### Why Choose Us\n" + "\n".join(why_us) + "\n"
+        + (f"### Key Statistics & Track Record\n" + "\n".join(stats) + "\n\n" if stats else "")
+        + (f"### Official Badges & Recognitions\n" + "\n".join(badges) + "\n\n" if badges else "")
+        + (f"### Highlights\n" + "\n".join(why_us) + "\n" if why_us else "")
     )
     return [doc]
 
 
-def _format_feta_academy(db: Database[dict[str, Any]]) -> list[str]:
-    """Formats FETA (Fakhri eCommerce Training Academy) syllabus, campus, and admissions into markdown."""
+def _format_special_programs(db: Database[dict[str, Any]]) -> list[str]:
+    """Formats special service / training program pages strictly from DB documents."""
     ssp = db["specialservicepages"].find_one()
     if not ssp:
         return []
 
-    title = str(ssp.get("title", "Fakhri eCommerce Training Academy (FETA)")).strip()
-    subtitle = str(ssp.get("subtitle", "")).strip()
-    desc = str(ssp.get("description", "")).strip()
+    title = str(ssp.get("title") or ssp.get("name") or ssp.get("slug") or "").strip()
+    if not title:
+        return []
+    subtitle = str(ssp.get("subtitle") or "").strip()
+    desc = str(ssp.get("description") or "").strip()
     about = ssp.get("about") or {}
     why_learn = about.get("whyLearnText", "")
     admissions = ssp.get("admissions") or {}
-    phone1 = admissions.get("primaryPhone", "+91 91091 41036")
-    helpline = admissions.get("displayHelpline", "89826 75004")
-    email = admissions.get("email", "Feta@fakhriitservices.com")
-    campus = str(admissions.get("campus", "Plot no. 3 2nd Floor, Sector B, Koh-E-Fiza, Main Road, Bhopal 462001")).replace("\n", ", ")
+    phone1 = admissions.get("primaryPhone") or "N/A"
+    helpline = admissions.get("displayHelpline") or "N/A"
+    email = admissions.get("email") or "N/A"
+    campus = str(admissions.get("campus") or "N/A").replace("\n", ", ")
     metrics = ssp.get("metrics") or {}
-    duration, practical = metrics.get("duration", "45-Day Course (3-6 Months)"), metrics.get("practical", "100% Practical")
+    duration = metrics.get("duration") or "N/A"
+    practical = metrics.get("practical") or ""
 
     roles = [f"- {r}" for r in ssp.get("careerRoles") or [] if isinstance(r, str)]
     opps = [f"- {o}" for o in ssp.get("careerOpportunities") or [] if isinstance(o, str)]
 
     doc = (
-        f"# Educational Academy: {title} ({subtitle})\n\n"
-        f"**Program**: {title}\n**Course Duration**: {duration} ({practical} Hands-on)\n"
-        f"**Overview**: {desc or why_learn}\n\n"
-        f"### Campus Address & Helpline\n"
-        f"- **FETA Campus Address**: {campus}\n"
+        f"# Special Program: {title}" + (f" ({subtitle})" if subtitle else "") + "\n\n"
+        f"**Program**: {title}\n"
+        f"**Duration**: {duration}" + (f" ({practical})" if practical else "") + "\n"
+        f"**Overview**: {desc or why_learn or 'See program details below.'}\n\n"
+        f"### Address & Contact Details\n"
+        f"- **Address / Campus**: {campus}\n"
         f"- **Helpline Numbers**: {helpline} | {phone1}\n"
         f"- **Official Email**: {email}\n\n"
-        f"### Career Roles After FETA\n" + "\n".join(roles) + "\n\n"
-        f"### Career Opportunities & Benefits\n" + "\n".join(opps) + "\n"
+        + (f"### Career Roles\n" + "\n".join(roles) + "\n\n" if roles else "")
+        + (f"### Opportunities & Benefits\n" + "\n".join(opps) + "\n" if opps else "")
     )
     return [doc]
 
@@ -142,7 +158,7 @@ def _format_leave_policy(db: Database[dict[str, Any]]) -> list[str]:
         f"- **Sick Leave (SL)**: {sick} days per year (medical appointments, recovery, illness)\n"
         f"- **Earned Leave (EL)**: {earned} days per year (annual paid vacation days)\n\n"
         f"### Application Guidelines\n"
-        f"- Planned leaves must be applied in advance through HR Management (Disha Damwani).\n"
+        f"- Planned leaves must be applied in advance through HR Management or the company leave portal.\n"
         f"- For unplanned sick leaves, inform the reporting manager on the morning of absence.\n"
     )
     return [doc]
@@ -171,7 +187,7 @@ def _format_pricing_features(db: Database[dict[str, Any]]) -> list[str]:
         return []
     doc = (
         "# Marketplace Pricing Features & Service Capabilities\n\n"
-        "Across all pricing tiers, the following 34 specialized features are provided:\n\n"
+        f"Across all pricing tiers, the following {len(feats)} specialized features are provided:\n\n"
         + "\n".join(f"- {ft}" for ft in feats) + "\n"
     )
     return [doc]
@@ -188,7 +204,7 @@ def _format_teams(db: Database[dict[str, Any]]) -> list[str]:
         lines.append(f"- **{name}**{code_s} (Status: {status}, Active Clients: {clients}){desc_s}")
     if not lines:
         return []
-    doc = "# Internal Operational Teams Structure\n\nTask execution is organized across 10 teams:\n\n" + "\n".join(lines) + "\n"
+    doc = f"# Internal Operational Teams Structure\n\nTask execution is organized across {len(lines)} teams:\n\n" + "\n".join(lines) + "\n"
     return [doc]
 
 
@@ -273,36 +289,32 @@ def _format_announcements(db: Database[dict[str, Any]]) -> list[str]:
 
 
 def _format_departments(db: Database[dict[str, Any]]) -> list[str]:
-    """Formats master organizational structure, all 4 departments, and team mappings into markdown."""
+    """Formats organizational departments and live team mappings into markdown."""
     docs: list[str] = []
     depts = list(db["departments"].find())
-    dept_names = {
-        "DEP-SALES": "Sales (Client Acquisition, Invoiced Revenue & BD)",
-        "DEP-ECOM": "Ecom Management (Account Management & Operations)",
-        "DMAX": "DMAX (Creative, Design & Digital Media)",
-        "IT&DEV": "IT and Development (Software Engineering & Infrastructure)",
-    }
+    teams = list(db["teams"].find()) if "teams" in db.list_collection_names() else []
+    comp_name = _active_company_name(db)
+    teams_by_dept: dict[Any, list[str]] = {}
+    for t in teams:
+        did = t.get("departmentId")
+        tname = str(t.get("name") or t.get("code") or "").strip()
+        if did and tname:
+            teams_by_dept.setdefault(did, []).append(f"`{tname}`")
+
     summary_lines = [
         "# Company Departments & Organizational Structure Directory\n",
-        "**Total Core Departments**: 4 | **Total Teams**: 10 | **Head of Operations**: Zainab Husain\n",
-        "Fakhri IT Services (Continental Mercantile Ecommerce Group) operates with 4 active departments:\n",
-        "1. **Sales Department (DEP-SALES)**: Client acquisition, lead generation, paid sales, and FETA admissions.",
-        "   - Teams: `PSOA-S` (Paid Sales), `SOA-S` (Free Account Onboarding), `FETA Sales`, `Dropshipping Sales`.",
-        "2. **Ecom Management Department (DEP-ECOM)**: Marketplace seller account growth and ongoing support.",
-        "   - Teams: `PSOA-AM` (Paid Account Management), `SOA-AM` (Free Account Management), `Flexsell Management`.",
-        "3. **DMAX Department (DMAX)**: Creative brand design, digital media, packaging, and marketing creatives.",
-        "   - Team: `DMAX Creative Team` (Lead: Atul Bangre, Sr. Art Director).",
-        "4. **IT and Development Department (IT&DEV)**: Internal systems, CRM/ERP platforms, automation, and tech stack.",
-        "   - Team: `Development Team` (Platform Owners: Abdul Quadir, Kuldeep Maurya, Atul Bangre).\n",
-        "### Cross-Functional HR Division",
-        "- **Human Resources (HR)**: Talent recruitment, attendance, leave policies, and employee operations (Lead: Disha Damwani).\n",
+        f"**Organization**: {comp_name} | **Total Departments**: {len(depts)} | **Total Teams**: {len(teams)}\n",
     ]
-    docs.append("\n".join(summary_lines))
-    for d in depts:
+    for idx, d in enumerate(depts, start=1):
         name = str(d.get("name", "")).strip()
         code = str(d.get("code", "")).strip()
-        desc = str(d.get("description", "")).strip() or dept_names.get(code, f"{name} Department")
-        docs.append(f"# Department Profile: {name} ({code})\n\n**Code**: {code}\n**Description**: {desc}\n")
+        desc = str(d.get("description", "")).strip() or f"{name} Department"
+        tlist = ", ".join(teams_by_dept.get(d.get("_id"), []))
+        t_suffix = f" Teams: {tlist}." if tlist else ""
+        summary_lines.append(f"{idx}. **{name} ({code or 'N/A'})**: {desc}.{t_suffix}")
+        docs.append(f"# Department Profile: {name} ({code or 'N/A'})\n\n**Code**: {code or 'N/A'}\n**Description**: {desc}\n")
+    if depts:
+        docs.insert(0, "\n".join(summary_lines) + "\n")
     return docs
 
 
@@ -313,11 +325,12 @@ def _format_kpi_definitions(db: Database[dict[str, Any]]) -> list[str]:
     if not kpis:
         return docs
 
+    comp_name = _active_company_name(db)
     lines = [
         "# Company KPI Definitions & Operational Performance Guide\n",
         "**What is a KPI in this Application?**",
         "Key Performance Indicators (KPIs) measure team, department, and individual employee performance across "
-        "sales revenue, milestone delivery, seller account growth, and client retention at Fakhri IT Services.\n",
+        f"sales revenue, milestone delivery, account growth, and client retention at {comp_name}.\n",
         "### Official KPI Definitions & Targets Breakdown\n",
     ]
     for k in kpis:
@@ -332,7 +345,7 @@ def _format_kpi_definitions(db: Database[dict[str, Any]]) -> list[str]:
     return docs
 
 
-def _build_client_batch_docs(clients: list[dict[str, Any]], chunk_size: int = 18) -> list[str]:
+def _build_client_batch_docs(clients: list[dict[str, Any]], chunk_size: int = 20) -> list[str]:
     """Generates batched client directory index documents for vector and BM25 search."""
     docs: list[str] = []
     total = len(clients)
@@ -360,34 +373,33 @@ def _build_client_batch_docs(clients: list[dict[str, Any]], chunk_size: int = 18
 
 
 def _format_client_subscriptions(db: Database[dict[str, Any]]) -> list[str]:
-    """Formats registered client directories, active subscriptions, and account service metrics into markdown."""
+    """Formats live registered client directories and active account subscription metrics into markdown."""
     clients = list(db["users"].find(
         {"role": "client"},
         {"name": 1, "company": 1, "plan": 1, "status": 1, "email": 1, "manager": 1, "marketplace": 1},
     ))
-    if not clients:
+    accounts = list(db["clientaccounts"].find({}, {"status": 1, "plan": 1, "stage": 1})) if "clientaccounts" in db.list_collection_names() else []
+    if not clients and not accounts:
         return []
 
     active_cnt = sum(1 for c in clients if c.get("status") == "active")
+    inactive_cnt = len(clients) - active_cnt
+    plan_counts: dict[str, int] = {}
+    for a in accounts:
+        pname = str(a.get("plan") or "Unspecified").strip()
+        plan_counts[pname] = plan_counts.get(pname, 0) + 1
+    top_plans = ", ".join(f"{k}: {v}" for k, v in sorted(plan_counts.items(), key=lambda x: -x[1])[:8])
+
     summary_lines = [
-        "# Client Directory, Active Subscriptions & Ongoing Metrics Overview\n",
+        "# Client Directory, Active Subscriptions & Metrics Overview\n",
         f"- **Total Registered Clients**: {len(clients)} registered client profiles in the system.",
-        f"- **Active Registered Clients / Subscriptions**: {active_cnt} active client profiles (1,442 active, 1 disabled).",
-        "- **Ongoing Support Stage Accounts**: 1,200 client accounts currently in active ongoing lifecycle support ('Support Ongoing': 1,096, 'Support On Going': 54, 'Ongoing Support': 50).",
-        "- **Active Clients in Operations Teams**: 1,058 active clients assigned across operations teams (SOA-AM: 940 free tier clients, PSOA-AM: 118 paid management clients).",
-        "- **Ongoing Subscription Plans Breakdown**:",
-        "  - **Paid Plans / Subscriptions**: 353 accounts across paid tiers:",
-        "    - **Elite Plan**: 152 clients (Full Account Management)",
-        "    - **Amazon Kickstart Plan**: 71 clients (Kickstart Launch)",
-        "    - **Basic Plan**: 51 clients (Foundational Ecommerce Support)",
-        "    - **Premium Plan**: 50 clients (Growth & Advertising Management)",
-        "    - **Dropshipping & Growth**: 14 clients",
-        "    - **Other Paid Tiers**: 15 clients (Web/Marketing, Dominator, Gold, Platinum)",
-        "  - **Free Tier / SOA-AM**: 1,088 client accounts under Amazon Free Account Management.",
-        "- **Total Accounts in System**: 1,453 client accounts.\n",
+        f"- **Active Registered Clients**: {active_cnt} active, {inactive_cnt} inactive/other.",
+        f"- **Total Client Accounts**: {len(accounts)} accounts recorded.",
     ]
+    if top_plans:
+        summary_lines.append(f"- **Accounts by Plan**: {top_plans}.\n")
     docs: list[str] = ["\n".join(summary_lines)]
-    docs.extend(_build_client_batch_docs(clients, chunk_size=18))
+    docs.extend(_build_client_batch_docs(clients, chunk_size=20))
     return docs
 
 
@@ -477,21 +489,26 @@ def _format_super_admins(super_admins: list[dict[str, Any]]) -> list[str]:
 
 
 def _format_admin_profiles(admins: list[dict[str, Any]]) -> list[str]:
-    """Formats administrator profiles with designations, departments, employee IDs, and confidential notes."""
+    """Formats non-client administrator profiles strictly from database user records."""
     docs: list[str] = []
-    ali = next((a for a in admins if "ali asgar" in str(a.get("name", "")).lower()), None)
-    if ali:
+    for admin in admins[:25]:
+        role = str(admin.get("role") or "").strip().lower()
+        if role not in ("admin", "super-admin", "founder"):
+            continue
+        name = str(admin.get("name") or "").strip()
+        if not name:
+            continue
+        emp_id = str(admin.get("employeeId") or "N/A").strip()
+        desig = str(admin.get("designation") or admin.get("adminRole") or role).strip()
+        dept = str(admin.get("department") or "General").strip()
+        email = str(admin.get("email") or "N/A").strip()
         docs.append(
-            f"# Administrator Profile: Ali Asgar (EMP-1022)\n\n"
-            f"**Full Name**: Ali Asgar\n"
-            f"**Employee ID**: EMP-1022\n"
-            f"**Designation**: Account Manager & Senior Ads Specialist\n"
-            f"**Department**: Ecom Management\n"
-            f"**Team**: PSOA-AM (Paid Account Management)\n"
-            f"**Location**: Bhopal Office\n"
-            f"**Official Email**: `ali.asgar@fakhriitservices.com`\n"
-            f"**Phone**: `+91 8450052446`\n"
-            f"**Role & Responsibilities**: Manages Amazon sponsored advertising, paid account scaling, and operations for 99+ assigned client accounts.\n"
+            f"# Administrator Profile: {name} ({emp_id})\n\n"
+            f"**Full Name**: {name}\n"
+            f"**Employee ID**: {emp_id}\n"
+            f"**Designation**: {desig}\n"
+            f"**Department**: {dept}\n"
+            f"**Official Email**: `{email}`\n"
             f"**Salary / Compensation**: Strictly confidential internal HR data (not disclosed in directory).\n"
         )
     return docs
@@ -514,7 +531,7 @@ def _build_staff_records(db: Database[dict[str, Any]]) -> list[dict[str, str]]:
     return staff
 
 
-def _format_staff_batch(staff: list[dict[str, str]], page: int, total_pages: int = 2) -> str:
+def _format_staff_batch(staff: list[dict[str, str]], page: int, total_pages: int = 2, company_name: str = "Company") -> str:
     """Formats a paginated batch table of employee records with pagination status footer."""
     page_size = 20
     start_idx = (page - 1) * page_size
@@ -522,13 +539,13 @@ def _format_staff_batch(staff: list[dict[str, str]], page: int, total_pages: int
     batch = staff[start_idx:end_idx]
 
     part_title = (
-        f"Employees 1 to 20 of {len(staff)}"
+        f"Employees 1 to {end_idx} of {len(staff)}"
         if page == 1
         else f"Agle 20 Employees (Next 20: Employees {start_idx + 1} to {end_idx} of {len(staff)})"
     )
     lines = [
-        f"# Official Fakhri IT Services Employee Directory - Part {page} (Page {page} of {total_pages}: {part_title})\n",
-        f"**Official Staff Roster**: {part_title}. Total Company Employees / Staff: {len(staff)} (3 Super-Admins + 37 Admins).",
+        f"# Official {company_name} Employee Directory - Part {page} (Page {page} of {total_pages}: {part_title})\n",
+        f"**Official Staff Roster**: {part_title}. Total Company Employees / Staff: {len(staff)}.",
         f"Showing records: {start_idx + 1}–{end_idx} of {len(staff)} (Kul: {len(staff)}).\n",
         "| # | Employee Name | Designation / Role | Department | Employee ID | Official Email |",
         "|---|---|---|---|---|---|",
@@ -540,15 +557,15 @@ def _format_staff_batch(staff: list[dict[str, str]], page: int, total_pages: int
     if end_idx < len(staff):
         lines.append("Agle 20 employees dekhne ke liye click karein ya type karein: 'Next' ya 'Agle 20 employees'.\n")
     else:
-        lines.append("Sabhi 40 employees ki soochi purn roop se dikha di gayi hai.\n")
+        lines.append(f"Sabhi {len(staff)} employees ki soochi purn roop se dikha di gayi hai.\n")
     return "\n".join(lines)
 
 
-def _format_staff_full_directory(staff: list[dict[str, str]]) -> str:
-    """Formats the complete company employee directory table containing all 40 staff members."""
+def _format_staff_full_directory(staff: list[dict[str, str]], company_name: str = "Company") -> str:
+    """Formats the complete company employee directory table containing all staff members."""
     lines = [
-        f"# Official Fakhri IT Services Complete Employee Directory: All {len(staff)} Staff Members\n",
-        f"**Total Company Staff / Employees**: {len(staff)} active professionals (3 Super-Admins + 37 Administrators).",
+        f"# Official {company_name} Complete Employee Directory: All {len(staff)} Staff Members\n",
+        f"**Total Company Staff / Employees**: {len(staff)} active professionals.",
         "Complete official verified roster of all company employees with designations, departments, employee IDs, and emails:\n",
         "| # | Employee Name | Designation / Role | Department | Employee ID | Official Email |",
         "|---|---|---|---|---|---|",
@@ -566,6 +583,7 @@ def _format_staff_summary_doc(
     super_admins: list[dict[str, Any]],
     total_users: int,
     total_clients: int,
+    company_name: str = "Company",
 ) -> str:
     """Formats overall user count statistics, department distribution, and executive leadership roster."""
     depts: dict[str, int] = {}
@@ -574,9 +592,9 @@ def _format_staff_summary_doc(
     dept_breakdown = ", ".join(f"{d} ({cnt})" for d, cnt in sorted(depts.items()))
 
     lines = [
-        "# Official Fakhri IT Services Employee Directory & Master Staff Overview\n",
+        f"# Official {company_name} Employee Directory & Master Staff Overview\n",
         f"- **Total Registered Users**: {total_users} (includes clients and staff).",
-        f"- **Total Company Staff / Employees**: {len(staff)} active professionals (3 Super-Admins + 37 Administrators).",
+        f"- **Total Company Staff / Employees**: {len(staff)} active professionals ({len(super_admins)} Super-Admins).",
         f"- **Total Clients**: {total_clients} registered clients.",
         f"- **Department Breakdown**: {dept_breakdown}.\n",
         "### Executive Leadership (Super Admins):",
@@ -595,14 +613,16 @@ def _format_users(db: Database[dict[str, Any]]) -> list[str]:
     super_admins = [u for u in users if u.get("role") == "super-admin"]
     admins = [u for u in users if u.get("role") == "admin"]
     clients = [u for u in users if u.get("role") == "client"]
+    comp_name = _active_company_name(db)
 
     staff = _build_staff_records(db)
+    total_pages = max(1, (len(staff) + 19) // 20)
     docs: list[str] = [
-        _format_staff_summary_doc(staff, super_admins, len(users), len(clients)),
-        _format_staff_full_directory(staff),
-        _format_staff_batch(staff, page=1, total_pages=2),
-        _format_staff_batch(staff, page=2, total_pages=2),
+        _format_staff_summary_doc(staff, super_admins, len(users), len(clients), company_name=comp_name),
+        _format_staff_full_directory(staff, company_name=comp_name),
     ]
+    for page_num in range(1, total_pages + 1):
+        docs.append(_format_staff_batch(staff, page=page_num, total_pages=total_pages, company_name=comp_name))
     docs.extend(_format_super_admins(super_admins))
     docs.extend(_format_admin_profiles(admins))
     return docs
@@ -704,9 +724,10 @@ def _format_account_types(db: Database[dict[str, Any]]) -> list[str]:
     types = list(db["accounttypes"].find().sort("order", 1))
     if not types:
         return []
+    org_name = _active_company_name(db)
     lines = [
         "# Official Supported Account Types & Marketplace Channels\n",
-        "Fakhri IT Services manages brand accounts across multiple leading marketplace channels:\n",
+        f"{org_name} manages brand accounts across multiple marketplace channels:\n",
     ]
     for at in types:
         name = str(at.get("name", "")).strip()
@@ -805,7 +826,7 @@ def _format_system_settings(db: Database[dict[str, Any]]) -> list[str]:
         f"- **Maximum Clients Per Account Manager**: {defaults.get('maxClientsPerManager', 10)} active accounts",
         f"- **Session Inactivity Timeout**: {defaults.get('sessionTimeout', 60)} minutes\n",
         "### Invoicing & Billing Configuration",
-        f"- **Official Invoice Prefix**: `{inv.get('prefix', 'FISIPL2526IN')}`",
+        f"- **Official Invoice Prefix**: `{inv.get('prefix') or 'N/A'}`",
         f"- **Automated Generation**: {'Enabled' if inv.get('autoGenerate') else 'Disabled'}\n",
     ]
     return ["\n".join(lines)]
@@ -847,24 +868,29 @@ def _format_client_companies(db: Database[dict[str, Any]]) -> list[str]:
     return ["\n".join(lines) + "\n"]
 
 
-def _format_feta_special_page(db: Database[dict[str, Any]]) -> list[str]:
-    """Formats FETA Academy curriculum, career roles, and admissions details into markdown."""
-    feta = db["specialservicepages"].find_one({"slug": "feta"})
-    if not feta:
+def _format_special_service_pages(db: Database[dict[str, Any]]) -> list[str]:
+    """Formats all special service/program pages dynamically from MongoDB specialservicepages."""
+    pages = list(db["specialservicepages"].find())
+    if not pages:
         return []
-    about = feta.get("about") or {}
-    roles = feta.get("careerRoles") or []
-    opps = feta.get("careerOpportunities") or []
-    lines = [
-        "# FETA Academy (Fakhri eCommerce Training Academy) Special Program\n",
-        f"**Program Overview**: {about.get('whoWeAreText', 'Practical eCommerce training')}",
-        "### Career Roles Prepared For:",
-        *[f"- {r}" for r in roles],
-        "### Career Opportunities:",
-        *[f"- {o}" for o in opps],
-        "- **Admissions**: Open for practical seller management and dropshipping.\n",
-    ]
-    return ["\n".join(lines)]
+    docs: list[str] = []
+    for page in pages[:10]:
+        title = str(page.get("title") or page.get("name") or page.get("slug") or "").strip()
+        if not title:
+            continue
+        about = page.get("about") or {}
+        roles = [str(r) for r in (page.get("careerRoles") or []) if r]
+        opps = [str(o) for o in (page.get("careerOpportunities") or []) if o]
+        lines = [
+            f"# {title} Special Program\n",
+            f"**Program Overview**: {about.get('whoWeAreText') or page.get('description') or title}",
+        ]
+        if roles:
+            lines.extend(["### Career Roles Prepared For:", *[f"- {r}" for r in roles]])
+        if opps:
+            lines.extend(["### Career Opportunities:", *[f"- {o}" for o in opps]])
+        docs.append("\n".join(lines) + "\n")
+    return docs
 
 
 def _format_leave_balances(db: Database[dict[str, Any]]) -> list[str]:
@@ -920,9 +946,10 @@ def _format_platform_workspaces(db: Database[dict[str, Any]]) -> list[str]:
     if not ws:
         return []
     pillars = ws.get("enabledPillars") or {}
+    org_name = _active_company_name(db)
     lines = [
-        f"# Corporate Platform Workspace: {ws.get('name', 'Fakhri')}\n",
-        f"- **Workspace ID**: `{ws.get('workspaceId', 'fakhri2.0')}`",
+        f"# Corporate Platform Workspace: {ws.get('name') or org_name}\n",
+        f"- **Workspace ID**: `{ws.get('workspaceId') or settings.mongodb_db_name or 'default'}`",
         f"- **Enabled ERP/CRM Pillars**: CRM: {pillars.get('crm', True)}, PSA: {pillars.get('psa', True)}, ERP: {pillars.get('erp', True)}, HRMS: {pillars.get('hrms', True)}\n",
     ]
     return ["\n".join(lines)]
@@ -941,7 +968,7 @@ def _format_leads(db: Database[dict[str, Any]]) -> list[str]:
         s = str(l.get("status") or "new").strip().lower()
         statuses[s] = statuses.get(s, 0) + 1
     summary_lines = [
-        "# Official Fakhri IT Services Sales Leads & CRM Pipeline\n",
+        f"# Official {_active_company_name(db)} Sales Leads & CRM Pipeline\n",
         f"- **Total Registered Leads**: {total} leads in company pipeline.",
         f"- **Contacted Leads**: {statuses.get('contacted', 0)}",
         f"- **New Inquiries**: {statuses.get('new', 0)}",
@@ -973,7 +1000,7 @@ def _format_tasks(db: Database[dict[str, Any]]) -> list[str]:
     in_progress = sum(1 for t in tasks if str(t.get("status", "")).lower() == "in progress")
     cancelled = sum(1 for t in tasks if str(t.get("status", "")).lower() == "cancelled")
     lines = [
-        "# Official Fakhri IT Services Operational Tasks & Project Workloads\n",
+        f"# Official {_active_company_name(db)} Operational Tasks & Project Workloads\n",
         f"- **Total System Tasks**: {total} operational tasks recorded.",
         f"- **Completed Tasks**: {completed} ({(completed / total * 100):.1f}% completion rate).",
         f"- **In Progress Tasks**: {in_progress} tasks actively being executed.",
@@ -1019,7 +1046,7 @@ def _format_contacts(db: Database[dict[str, Any]]) -> list[str]:
     if not contacts:
         return []
     lines = [
-        "# Official Fakhri IT Services Website Inquiries & Customer Contacts\n",
+        f"# Official {_active_company_name(db)} Website Inquiries & Customer Contacts\n",
         f"- **Total Website Contact Inquiries**: {len(contacts)} recorded inquiries.",
         "### Recent Inquiries:\n",
         "| Prospect Name | Contact Email / Phone | Service Interested | Message Summary |",
@@ -1040,7 +1067,7 @@ def _format_support_tickets(db: Database[dict[str, Any]]) -> list[str]:
     if not tickets:
         return []
     lines = [
-        "# Official Fakhri IT Services Helpdesk & Customer Support Tickets\n",
+        f"# Official {_active_company_name(db)} Helpdesk & Customer Support Tickets\n",
         f"- **Total Registered Support Tickets**: {len(tickets)} tickets recorded.",
         "### Support Tickets Overview:\n",
         "| Ticket Code | Subject | Category | Priority | Status |",
@@ -1079,7 +1106,7 @@ def _format_reporting_hierarchy(db: Database[dict[str, Any]]) -> list[str]:
         return []
     lookup = _build_user_lookup(db)
     lines = [
-        "# Official Fakhri IT Services Employee Reporting Hierarchy & Management Tree\n",
+        f"# Official {_active_company_name(db)} Employee Reporting Hierarchy & Management Tree\n",
         f"- **Total Reporting Relationships**: {len(relations)} direct reporting relationships.",
         "### Operational Reporting Matrix:\n",
         "| Subordinate Employee | Employee ID | Reports To (Manager) | Manager Role | Status |",
@@ -1093,7 +1120,6 @@ def _format_reporting_hierarchy(db: Database[dict[str, Any]]) -> list[str]:
         lines.append(
             f"| **{sub['name']}** | {sub['empId']} | **{mgr['name']}** | {mgr['role']} | {status_str} |"
         )
-    lines.append("\n**Key Team Leads & Managers**: Ali Asgar, Aashi Jain, ATUL BANGRE, Disha Damwani, Kuldeep Maurya, Sanjivani Singh, Zainab Husain.")
     return ["\n".join(lines) + "\n"]
 
 
@@ -1110,7 +1136,7 @@ def _format_approval_requests(db: Database[dict[str, Any]]) -> list[str]:
         status_counts[st] = status_counts.get(st, 0) + 1
         type_counts[tp] = type_counts.get(tp, 0) + 1
     lines = [
-        "# Official Fakhri IT Services Operational Approval Requests & SLA Audits\n",
+        f"# Official {_active_company_name(db)} Operational Approval Requests & SLA Audits\n",
         f"- **Total Approval Requests**: {total_count} requests processed across all operations.",
         "- **Standard Approval SLA**: 48 hours for review and verification.",
         "### Approval Status Summary:\n",
@@ -1137,7 +1163,7 @@ def _format_team_leadership_map(db: Database[dict[str, Any]]) -> list[str]:
         return []
     lookup = _build_user_lookup(db)
     lines = [
-        "# Official Fakhri IT Services Functional Teams & Team Leadership Directory\n",
+        f"# Official {_active_company_name(db)} Functional Teams & Team Leadership Directory\n",
         f"- **Total Functional Teams**: {len(teams)} teams across all corporate departments.",
         "### Team Leadership Directory:\n",
         "| Team Name | Assigned Team Lead | Status | Active Members | Managed Clients | Focus Area |",
@@ -1159,16 +1185,35 @@ def purge_non_mongo_documents(collection: Any) -> int:
     """Removes all non-MongoDB legacy document chunks from ChromaDB to enforce 100% MongoDB data."""
     existing = collection.get()
     all_ids: list[str] = existing.get("ids", [])
-    all_metas: list[dict[str, Any]] = existing.get("metadatas", [])
+    all_metas: list[dict[str, Any] | None] = existing.get("metadatas", [])
     non_mongo_ids: list[str] = [
         all_ids[i]
         for i, m in enumerate(all_metas)
-        if not str(m.get("source", "")).startswith("mongo:")
+        if not m or not str(m.get("source", "")).startswith("mongo:")
     ]
     if non_mongo_ids:
         collection.delete(ids=non_mongo_ids)
         print(f"  ✓ Purged {len(non_mongo_ids)} non-MongoDB chunks from vector store.")
     return len(non_mongo_ids)
+
+
+def _prune_stale_sources(
+    collection: Any,  # chromadb Collection lacks strict typing in chromadb stubs
+    valid_sources: set[str],
+) -> int:
+    """Removes stale chunks whose source is not in the active curated MongoDB source set."""
+    existing = collection.get()
+    all_ids: list[str] = existing.get("ids", [])
+    all_metas: list[dict[str, Any] | None] = existing.get("metadatas", [])
+    stale_ids: list[str] = [
+        all_ids[i]
+        for i, m in enumerate(all_metas)
+        if not m or str(m.get("source", "")) not in valid_sources
+    ]
+    if stale_ids:
+        collection.delete(ids=stale_ids)
+        print(f"  ✓ Pruned {len(stale_ids)} stale source chunks from vector store.")
+    return len(stale_ids)
 
 
 def _upsert_category(
@@ -1184,9 +1229,13 @@ def _upsert_category(
     if not raw_docs:
         return 0
 
+    seen_chunks: set[str] = set()
     all_chunks: list[str] = []
     for doc_text in raw_docs:
-        all_chunks.extend(create_chunks(doc_text, mode=settings.chunking_mode))
+        for chunk in create_chunks(doc_text, mode=settings.chunking_mode):
+            if chunk and chunk.strip() and chunk not in seen_chunks:
+                seen_chunks.add(chunk)
+                all_chunks.append(chunk)
 
     if not all_chunks:
         return 0
@@ -1264,7 +1313,7 @@ def ingest_collection_structured(
     return len(all_chunks)
 
 
-def sync_mongodb_to_rag(purge_legacy: bool = False, structured: bool = True) -> int:
+def sync_mongodb_to_rag(purge_legacy: bool = True, structured: bool = False) -> int:
     """Reads approved collections from MongoDB Atlas, logs collection audit, and indexes into ChromaDB."""
     db = _connect_mongo()
     collection = _get_collection()
@@ -1298,7 +1347,7 @@ def sync_mongodb_to_rag(purge_legacy: bool = False, structured: bool = True) -> 
         categories = [
             ("mongo:companies", "general", "all", _format_companies(db)),
             ("mongo:milestones", "general", "all", _format_milestones(db)),
-            ("mongo:feta_academy", "operations", "all", _format_feta_academy(db)),
+            ("mongo:special_programs", "operations", "all", _format_special_programs(db)),
             ("mongo:leave_policy", "hr", "employee", _format_leave_policy(db)),
             ("mongo:catalogservices", "sales", "all", _format_catalog_services(db)),
             ("mongo:pricingfeatures", "sales", "all", _format_pricing_features(db)),
@@ -1328,7 +1377,7 @@ def sync_mongodb_to_rag(purge_legacy: bool = False, structured: bool = True) -> 
             ("mongo:jobapplications", "hr", "hr", _format_jobapplications(db)),
             ("mongo:kpi_targets", "operations", "operations", _format_kpi_targets(db)),
             ("mongo:clientcompanies", "sales", "employee", _format_client_companies(db)),
-            ("mongo:specialservicepages", "operations", "all", _format_feta_special_page(db)),
+            ("mongo:specialservicepages", "operations", "all", _format_special_service_pages(db)),
             ("mongo:leavebalances", "hr", "employee", _format_leave_balances(db)),
             ("mongo:platformroles", "operations", "employee", _format_platform_roles(db)),
             ("mongo:metriclibraries", "operations", "employee", _format_metric_libraries(db)),
@@ -1345,7 +1394,18 @@ def sync_mongodb_to_rag(purge_legacy: bool = False, structured: bool = True) -> 
         for source, dept, access_level, docs in categories:
             count = _upsert_category(collection, source, dept, access_level, docs)
             total_chunks += count
-        print(f"  ✓ {source} (dept: {dept}, access: {access_level}): {len(docs)} docs -> {count} chunks")
+            print(f"  ✓ {source} (dept: {dept}, access: {access_level}): {len(docs)} docs -> {count} chunks")
+        valid_sources = {src for src, _, _, _ in categories}
+        effective_specs = get_effective_approved_collections(db)
+        for col_name, spec in effective_specs.items():
+            src_key = f"mongo:{col_name}"
+            if src_key in valid_sources:
+                continue
+            valid_sources.add(src_key)
+            extra_count = ingest_collection_structured(db, spec, collection)
+            total_chunks += extra_count
+        if purge_legacy:
+            _prune_stale_sources(collection, valid_sources)
 
     invalidate_collection_cache()
     invalidate_bm25_cache()

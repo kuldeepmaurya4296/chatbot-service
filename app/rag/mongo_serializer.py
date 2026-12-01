@@ -96,6 +96,19 @@ def extract_record_identifier(doc: dict[str, Any]) -> str:
     return str(doc.get("name") or doc.get("title") or "unknown_id").strip()
 
 
+def sanitize_document(val: Any) -> Any:
+    """Recursively strips sensitive fields and normalizes BSON primitives in dicts and lists."""
+    if isinstance(val, dict):
+        return {
+            str(k): sanitize_document(v)
+            for k, v in val.items()
+            if not is_sensitive_field(str(k))
+        }
+    if isinstance(val, list):
+        return [sanitize_document(item) for item in val]
+    return normalize_bson_value(val)
+
+
 def serialize_mongo_document(
     doc: dict[str, Any],
     collection_name: str,

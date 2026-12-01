@@ -131,9 +131,97 @@ def get_reranker(model_key: str | None = None) -> CrossEncoderReranker:
     if cache_key not in _RERANKER_CACHE:
         _RERANKER_CACHE[cache_key] = CrossEncoderReranker(model_key=chosen)
     return _RERANKER_CACHE[cache_key]
-    if chosen not in _RERANKER_CACHE:
-        _RERANKER_CACHE[chosen] = CrossEncoderReranker(model_key=chosen)
-    return _RERANKER_CACHE[chosen]
+
+
+_TRANSACTIONAL_BULK_SOURCES: frozenset[str] = frozenset({
+    "mongo:notes",
+    "mongo:tasks",
+    "mongo:approvalrequests",
+    "mongo:leads",
+    "mongo:jobapplications",
+})
+_TRANSACTIONAL_QUERY_HINTS: frozenset[str] = frozenset({
+    "task", "tasks", "tsk", "note", "notes", "lead", "leads", "approval", "approvals",
+    "application", "applications", "candidate", "candidates", "applicant", "applicants",
+    "job", "jobs", "ticket", "tickets", "tck", "overdue", "pending",
+})
+
+
+def _lightweight_pair_score(
+    query: str,
+    chunk: RetrievedChunk,
+    content_tokens: list[str],
+    transactional_intent: bool,
+) -> float:
+    """Computes calibrated [0, 1] multi-signal relevance score using vector cosine, lexical match, header match, and source signal."""
+    import re  # noqa: PLC0415
+
+    text_lower = chunk.text.lower()
+    first_line = text_lower.splitlines()[0] if text_lower else ""
+    vec_sim = float(chunk.score) if chunk.score is not None else 0.72
+    vec_norm = max(0.0, min(1.0, (vec_sim - 0.65) / 0.30))
+
+    if content_tokens:
+        doc_tokens = set(re.findall(r"\d+(?:\.\d+)+|[\u0900-\u0963\u0970-\u097F\w]+", text_lower))
+        header_tokens = set(re.findall(r"\d+(?:\.\d+)+|[\u0900-\u0963\u0970-\u097F\w]+", first_line))
+        matched = sum(
+            1
+            for t in content_tokens
+            if t in doc_tokens or f"{t}s" in doc_tokens or (len(t) >= 5 and t.endswith("s") and t[:-1] in doc_tokens)
+        )
+        header_matched = sum(
+            1
+            for t in content_tokens
+            if t in header_tokens or f"{t}s" in header_tokens or (len(t) >= 5 and t.endswith("s") and t[:-1] in header_tokens)
+        )
+        lex_cov = matched / len(content_tokens)
+        hdr_cov = header_matched / len(content_tokens)
+    else:
+        lex_cov = 0.0
+        hdr_cov = 0.0
+
+    # Curated policy/FAQ/overview chunks start with '[' heading breadcrumbs rather than '# Record:' bulk logs
+    is_curated = chunk.text.lstrip().startswith("[") and not chunk.text.lstrip().startswith("[Record:")
+    curated_bonus = 0.08 if is_curated else 0.0
+    bulk_penalty = 0.12 if (chunk.source in _TRANSACTIONAL_BULK_SOURCES and not transactional_intent) else 0.0
+
+    raw = (0.50 * vec_norm) + (0.30 * lex_cov) + (0.14 * hdr_cov) + curated_bonus - bulk_penalty
+    return round(max(0.0, min(1.0, raw)), 4)
+
+
+def lightweight_rerank_chunks(
+    query: str,
+    chunks: list[RetrievedChunk],
+    top_k: int | None = None,
+) -> list[RetrievedChunk]:
+    """Deterministic zero-network multi-signal reranker when cross-encoder weights are absent or disabled."""
+    if not chunks:
+        return []
+    import re  # noqa: PLC0415
+    from app.rag.retriever import _clean_bm25_query, _GENERIC_ERP_CORPUS_TOKENS  # noqa: PLC0415
+
+    cleaned = _clean_bm25_query(query)
+    raw_toks = list(dict.fromkeys(re.findall(r"\d+(?:\.\d+)+|[\u0900-\u0963\u0970-\u097F\w]+", cleaned.lower())))
+    content_tokens = [t for t in raw_toks if t not in _GENERIC_ERP_CORPUS_TOKENS and len(t) >= 2]
+    if not content_tokens:
+        content_tokens = raw_toks
+    transactional_intent = bool(set(raw_toks) & _TRANSACTIONAL_QUERY_HINTS)
+
+    rescored = [
+        RetrievedChunk(
+            text=c.text,
+            source=c.source,
+            department=c.department,
+            access_level=c.access_level,
+            score=c.score,
+            chunk_index=c.chunk_index,
+            rerank_score=_lightweight_pair_score(query, c, content_tokens, transactional_intent),
+        )
+        for c in chunks
+    ]
+    rescored.sort(key=lambda item: ((item.rerank_score or 0.0), (item.score or 0.0)), reverse=True)
+    limit = len(rescored) if top_k is None else top_k
+    return rescored[:limit]
 
 
 def rerank_chunks(

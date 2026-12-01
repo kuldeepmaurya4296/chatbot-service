@@ -15,6 +15,7 @@ interface ChatInputProps {
   onStop: () => void;
   isStreaming: boolean;
   disabled?: boolean;
+  brandName?: string;
 }
 
 export const ChatInput: React.FC<ChatInputProps> = ({
@@ -22,6 +23,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   onStop,
   isStreaming,
   disabled = false,
+  brandName = "Enterprise AI",
 }) => {
   const [text, setText] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -137,7 +139,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           value={text}
           onChange={handleChange}
           onKeyDown={handleKeyDown}
-          placeholder="Ask Fakhri AI anything..."
+          placeholder={`Ask ${brandName} anything...`}
           rows={1}
           disabled={isStreaming || disabled}
           aria-label="Message prompt"

@@ -14,8 +14,6 @@ def test_external_httpx_fails_at_socket_level() -> None:
 
 
 def test_provider_api_keys_unset_in_tests() -> None:
-    """Verifies that all provider API keys are stripped in the test environment."""
-    assert settings.groq_api_key == ""
-    assert settings.openai_api_key == ""
+    """Verifies that Gemini API key is stripped and offline mock mode is forced in tests."""
     assert settings.gemini_api_key == ""
     assert settings.llm_provider == "mock"
