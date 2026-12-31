@@ -37,6 +37,7 @@ def _get_mongo_client() -> MongoClient[dict[str, Any]]:
             serverSelectionTimeoutMS=3000,
             connectTimeoutMS=3000,
             read_preference=ReadPreference.SECONDARY_PREFERRED,
+            datetime_conversion="DATETIME_AUTO",
         )
     return _CLIENT_POOL
 
@@ -166,6 +167,10 @@ def resolve_user_identity(
         "email": "",
         "company": company_id or "",
     }
+
+    if getattr(settings, "require_tenant_isolation", False) and not company_id:
+        _cache_put(cache_key, fallback, now)
+        return fallback
 
     if settings.llm_provider == "mock" or not settings.mongodb_uri:
         _cache_put(cache_key, fallback, now)

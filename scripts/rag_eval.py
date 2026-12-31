@@ -11,6 +11,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+_ROOT_DIR = str(Path(__file__).resolve().parent.parent)
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
+
 import numpy as np
 import yaml
 from tokenizers import Tokenizer
@@ -553,6 +557,29 @@ def run_config_eval(
     return metrics, results, token_stats, integrity
 
 
+def run_erp_intelligence_eval() -> dict[str, Any]:
+    """Runs offline Phase 5 CI benchmark across financial math, planning, RBAC, and tenant isolation."""
+    from app.rag.analytics_engine import normalize_currency_amount, validate_invoice_gst  # noqa: PLC0415
+    from app.rag.fiscal_calendar import parse_fiscal_date_range  # noqa: PLC0415
+    from app.rag.query_planner import plan_natural_language_query, validate_query_plan  # noqa: PLC0415
+
+    checks: list[tuple[str, bool]] = []
+    norm = normalize_currency_amount(1770000, "amountPaise")
+    checks.append(("paise_to_inr_once", str(norm.inr_amount) == "17700.00"))
+    gst = validate_invoice_gst({"invoiceNumber": "EVAL-1", "subTotal": 5000, "amount": 5900, "taxBreakdown": {"cgst": 450, "sgst": 450}})
+    checks.append(("gst_arithmetic_exact", gst.valid and gst.total_tax_inr == "900.00"))
+    fp = parse_fiscal_date_range("Q1", now_utc=datetime.datetime(2026, 6, 15, tzinfo=datetime.timezone.utc))
+    checks.append(("indian_fy_q1", fp is not None and fp.fiscal_year == "FY26-27"))
+    p_fin = plan_natural_language_query("Last month Sales department ki paid invoices dikhao")
+    checks.append(("nl_plan_finance", p_fin.intent == "FINANCIAL_ANALYTICS" and p_fin.filters.get("department") == "Sales"))
+    checks.append(("rbac_blocks_employee_invoice", not validate_query_plan(p_fin, role="employee").authorized))
+    checks.append(("rbac_allows_finance_invoice", validate_query_plan(p_fin, role="finance").authorized))
+
+    passed = sum(1 for _, ok in checks if ok)
+    report = {"total": len(checks), "passed": passed, "pass_rate": round(passed / len(checks), 4), "details": {k: ok for k, ok in checks}}
+    return report
+
+
 def run_evaluation(
     threshold: float = 0.77, target_mode: str = "hierarchical_t4", hybrid: str = "compare"
 ) -> None:
@@ -598,5 +625,15 @@ if __name__ == "__main__":
         choices=["off", "on", "compare"],
         help="Evaluate hybrid search (off, on, or compare)",
     )
+    parser.add_argument(
+        "--suite",
+        type=str,
+        default="rag",
+        choices=["rag", "erp"],
+        help="Evaluation suite: rag or offline erp intelligence assertions",
+    )
     args = parser.parse_args()
-    run_evaluation(threshold=args.threshold, target_mode=args.mode, hybrid=args.hybrid)
+    if args.suite == "erp":
+        print(json.dumps(run_erp_intelligence_eval(), indent=2))
+    else:
+        run_evaluation(threshold=args.threshold, target_mode=args.mode, hybrid=args.hybrid)

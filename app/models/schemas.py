@@ -87,3 +87,7 @@ class HealthResponse(BaseModel):
         default="mock",
         description="Active LLM provider: mock | groq | openai | gemini",
     )
+    require_tenant_isolation: bool = Field(
+        default=False,
+        description="Whether strict multi-tenant company_id isolation is enforced",
+    )

@@ -7,12 +7,31 @@ import type { UIMessage } from "../types/chat.ts";
 export interface StoredConversation {
   id: string; // Client-stable thread key
   backendSessionId?: string; // Server-issued UUID from POST /chat (X-Session-ID)
+  userId?: string; // Authenticated subject bound to backendSessionId
+  companyId?: string | null; // Authenticated company_id scope bound to backendSessionId
   title: string;
   role: string;
   createdAt: string; // ISO 8601 string
   updatedAt: string; // ISO 8601 string
   pinned?: boolean;
   messages: UIMessage[];
+}
+
+/**
+ * Checks whether a persisted backendSessionId matches the currently active JWT user and company scope.
+ */
+export function isSessionIdentityCompatible(
+  conv: Pick<StoredConversation, "backendSessionId" | "userId" | "companyId"> | undefined,
+  claims?: { sub?: string; company_id?: string | null } | null
+): boolean {
+  if (!conv?.backendSessionId || !claims) return true;
+  if (conv.userId && claims.sub && conv.userId !== claims.sub) {
+    return false;
+  }
+  if (conv.companyId !== undefined && (claims.company_id ?? null) !== conv.companyId) {
+    return false;
+  }
+  return true;
 }
 
 export type DateGroupLabel =

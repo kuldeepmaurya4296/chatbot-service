@@ -8,7 +8,7 @@ from typing import Any
 from pymongo import MongoClient
 from pymongo.database import Database
 
-from app.config import settings
+from app.config import settings, validate_staging_isolation_environment
 from app.rag.bm25 import invalidate_bm25_cache
 from app.rag.ingest import _get_collection, create_chunks
 from app.rag.mongo_catalog import (
@@ -19,6 +19,11 @@ from app.rag.mongo_catalog import (
 from app.rag.mongo_serializer import serialize_mongo_document
 from app.rag.record_chunker import MongoChunk, chunk_record, compute_content_hash
 from app.rag.retriever import invalidate_collection_cache
+from app.rag.tenant_migration import (
+    GLOBAL_CATALOG_COLLECTIONS,
+    GLOBAL_TENANT_SCOPE,
+    TenantLookupIndex,
+)
 
 _logger = logging.getLogger("chatbot.rag.mongo_ingest")
 
@@ -1216,18 +1221,46 @@ def _upsert_category(
     return len(all_chunks)
 
 
+def _filter_valid_tenant_chunks(
+    chunks: list[MongoChunk],
+    col_name: str,
+    enforce_tagged: bool,
+) -> tuple[list[MongoChunk], int]:
+    """Filters out untagged operational chunks or misused __global__ markers under strict/staging indexing."""
+    if not enforce_tagged:
+        return chunks, 0
+    valid: list[MongoChunk] = []
+    rejected = 0
+    for ch in chunks:
+        co = str(ch.metadata.get("company_id") or "").strip()
+        if not co or (co == GLOBAL_TENANT_SCOPE and col_name not in GLOBAL_CATALOG_COLLECTIONS):
+            rejected += 1
+            continue
+        valid.append(ch)
+    return valid, rejected
+
+
 def ingest_collection_structured(
     db: Database[dict[str, Any]],
     spec: CollectionSpec,
     chroma_col: Any,
     batch_size: int = 100,
+    tenant_index: TenantLookupIndex | None = None,
+    reject_untagged: bool | None = None,
 ) -> int:
-    """Ingests all records from an approved MongoDB collection using structured serialization and chunking."""
+    """Ingests records from an approved MongoDB collection while rejecting untagged operational chunks when enforced."""
     docs = list(db[spec.name].find({}))
     if not docs:
         return 0
 
+    enforce_tagged = (
+        reject_untagged
+        if reject_untagged is not None
+        else (getattr(settings, "require_tenant_isolation", False) or getattr(settings, "app_env", "").strip().lower() == "staging")
+    )
+    active_index = tenant_index if tenant_index is not None else TenantLookupIndex.from_database(db)
     all_chunks: list[MongoChunk] = []
+    rejected_count = 0
     for doc in docs:
         try:
             if not isinstance(doc, dict) or not doc:
@@ -1239,20 +1272,26 @@ def ingest_collection_structured(
                 collection_name=spec.name,
                 department=spec.department,
                 access_level=spec.access_level,
+                tenant_index=active_index,
             )
-            all_chunks.extend(record_chunks)
+            kept, rej = _filter_valid_tenant_chunks(record_chunks, spec.name, enforce_tagged)
+            rejected_count += rej
+            all_chunks.extend(kept)
         except Exception as exc:
             _logger.warning("Failed to serialize record in collection %r: %s", spec.name, exc)
             continue
 
-    if not all_chunks:
-        return 0
+    if rejected_count:
+        _logger.info("Rejected %d untagged/invalid chunks during ingest of %r", rejected_count, spec.name)
 
     source = f"mongo:{spec.name}"
     try:
         chroma_col.delete(where={"source": source})
     except Exception:
         pass
+
+    if not all_chunks:
+        return 0
 
     for i in range(0, len(all_chunks), batch_size):
         batch = all_chunks[i : i + batch_size]
@@ -1266,6 +1305,7 @@ def ingest_collection_structured(
 
 def sync_mongodb_to_rag(purge_legacy: bool = False, structured: bool = True) -> int:
     """Reads approved collections from MongoDB Atlas, logs collection audit, and indexes into ChromaDB."""
+    validate_staging_isolation_environment(settings)
     db = _connect_mongo()
     collection = _get_collection()
 
@@ -1284,8 +1324,9 @@ def sync_mongodb_to_rag(purge_legacy: bool = False, structured: bool = True) -> 
 
     total_chunks = 0
     if structured:
+        tenant_index = TenantLookupIndex.from_database(db)
         for spec in APPROVED_COLLECTIONS.values():
-            count = ingest_collection_structured(db, spec, collection)
+            count = ingest_collection_structured(db, spec, collection, tenant_index=tenant_index)
             total_chunks += count
             _logger.info(
                 "  ✓ %s (dept: %s, access: %s): %d chunks",

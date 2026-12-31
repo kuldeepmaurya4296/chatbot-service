@@ -902,6 +902,7 @@ def enrich_self_profile_query(question: str, user_id: str) -> str:
     profile_markers = (
         "profile", "details", "designation", "department", "manager",
         "team", "record", "bare me", "employee id", "description",
+        "role", "position", "access",
     )
     has_self = any(re.search(rf"\b{m}\b", cleaned) for m in self_markers)
     has_profile = any(re.search(rf"\b{m}\b", cleaned) for m in profile_markers)

@@ -23,6 +23,8 @@ import {
   TemporaryChatIcon,
   ChevronDownIcon,
   ChevronsUpDownIcon,
+  SunIcon,
+  MoonIcon,
 } from "../ui/Icons";
 import { ToastProvider, useToast } from "../ui/Toast";
 import { Badge } from "../ui/Badge";
@@ -37,7 +39,14 @@ import { UserProfileModal } from "./UserProfileModal";
 import { AdminSettingsModal } from "./AdminSettingsModal";
 import { EntityExplorerModal } from "./EntityExplorerModal";
 import {
+  ThemeMode,
+  resolveInitialTheme,
+  toggleTheme,
+  applyTheme,
+} from "../../services/theme";
+import {
   StoredConversation,
+  isSessionIdentityCompatible,
   loadStoredSessions,
   saveStoredSessions,
   groupConversationsByDate,
@@ -61,6 +70,7 @@ export interface HealthTelemetry {
   orchestrator?: string;
   llm_provider?: string;
   version?: string;
+  require_tenant_isolation?: boolean;
   checkedAt?: string;
 }
 
@@ -73,10 +83,12 @@ export interface WorkspaceShellProps {
   setPastedInput: (val: string) => void;
   onAssignRole: (role: RoleType) => void;
   onAutoAssign: () => void;
+  detectedBundle?: Partial<Record<RoleType, string>> | null;
+  onAssignBundle?: () => void;
   onSelectRole: (role: RoleType) => void;
   onSignOut?: () => void;
-  detectedRole: { role?: string; sub?: string; exp?: number } | null;
-  activeTokenClaims?: { role?: string; sub?: string; exp?: number } | null;
+  detectedRole: { role?: string; sub?: string; exp?: number; company_id?: string | null } | null;
+  activeTokenClaims?: { role?: string; sub?: string; exp?: number; company_id?: string | null } | null;
   healthInfo?: HealthTelemetry;
   onRefreshHealth?: () => void;
   isSyncing: boolean;
@@ -102,6 +114,8 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
   setPastedInput,
   onAssignRole,
   onAutoAssign,
+  detectedBundle,
+  onAssignBundle,
   onSelectRole,
   onSignOut,
   detectedRole,
@@ -120,10 +134,21 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [contextualPanelOpen, setContextualPanelOpen] = useState(false);
+  const [theme, setTheme] = useState<ThemeMode>(() => resolveInitialTheme());
   const [helpModalOpen, setHelpModalOpen] = useState(false);
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [entityExplorerOpen, setEntityExplorerOpen] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState<{ id: string; text: string } | null>(null);
+
+  useEffect(() => {
+    applyTheme(theme, undefined, undefined, false);
+  }, [theme]);
+
+  const handleToggleTheme = (): void => {
+    const next = toggleTheme(theme);
+    applyTheme(next);
+    setTheme(next);
+  };
 
   // Phase 6: User Profile & Protected Admin Settings Modals
   const [userProfileModalOpen, setUserProfileModalOpen] = useState(false);
@@ -264,10 +289,13 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
   const handleSessionChange = (sessionData: {
     id: string;
     backendSessionId?: string;
+    resetBackendSession?: boolean;
     messages: UIMessage[];
     title?: string;
   }) => {
     const targetId = activeConversation?.id || activeSessionId;
+    const tokenUserId = activeTokenClaims?.sub;
+    const tokenCompanyId = activeTokenClaims?.company_id ?? null;
     setConversations((prev) => {
       const exists = prev.some((c) => c.id === targetId);
       const now = new Date().toISOString();
@@ -278,9 +306,14 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
           if (c.id === targetId) {
             const hasCustomTitle =
               c.title !== "New Conversation" && c.title !== "Active Knowledge Session";
+            const resolvedBackendSid = sessionData.resetBackendSession
+              ? sessionData.backendSessionId
+              : (sessionData.backendSessionId ?? c.backendSessionId);
             return {
               ...c,
-              backendSessionId: sessionData.backendSessionId ?? c.backendSessionId,
+              backendSessionId: resolvedBackendSid,
+              userId: resolvedBackendSid ? (tokenUserId ?? c.userId) : undefined,
+              companyId: resolvedBackendSid ? tokenCompanyId : undefined,
               messages: sessionData.messages,
               title: hasCustomTitle ? c.title : (sessionData.title || c.title),
               updatedAt: now,
@@ -292,6 +325,8 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
         const newConv: StoredConversation = {
           id: targetId,
           backendSessionId: sessionData.backendSessionId,
+          userId: sessionData.backendSessionId ? tokenUserId : undefined,
+          companyId: sessionData.backendSessionId ? tokenCompanyId : undefined,
           title: sessionData.title || "New Conversation",
           role: activeRole,
           createdAt: now,
@@ -401,7 +436,7 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
   const { pinned, groups } = groupConversationsByDate(visibleConversations);
 
   return (
-    <div className="fkh-workspace-root">
+    <div className="fkh-workspace-root" data-theme={theme}>
       {/* Mobile & Tablet Backdrop Overlay */}
       {(mobileSidebarOpen || contextualPanelOpen) && (
         <div
@@ -803,6 +838,19 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
                 className="fkh-header-capsule-btn"
               />
 
+              <span className="fkh-capsule-divider" aria-hidden="true" />
+              <IconButton
+                icon={theme === "dark" ? <SunIcon size={16} /> : <MoonIcon size={16} />}
+                title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+                aria-label={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+                aria-pressed={theme === "dark"}
+                onClick={handleToggleTheme}
+                variant="ghost"
+                size="sm"
+                className="fkh-header-capsule-btn fkh-theme-toggle-btn"
+                data-testid="theme-toggle-btn"
+              />
+
               {canOpenAdminSettings && (
                 <>
                   <span className="fkh-capsule-divider" aria-hidden="true" />
@@ -883,7 +931,11 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
             activePersonaRole={activeRole}
             activePersonaColor={activePersona?.color}
             onOpenDevTools={enableDevAuth ? () => setAdminSettingsModalOpen(true) : undefined}
-            sessionId={isTemporaryChat ? undefined : activeConversation?.backendSessionId}
+            sessionId={
+              isTemporaryChat || !isSessionIdentityCompatible(activeConversation, activeTokenClaims)
+                ? undefined
+                : activeConversation?.backendSessionId
+            }
             initialMessages={isTemporaryChat ? tempMessages : (activeConversation?.messages || [])}
             onSessionChange={isTemporaryChat ? handleTemporarySessionChange : handleSessionChange}
             onNewChatTriggered={handleNewChat}
@@ -952,6 +1004,8 @@ const WorkspaceShellInner: React.FC<WorkspaceShellProps> = ({
           setPastedInput={setPastedInput}
           onAssignRole={onAssignRole}
           onAutoAssign={onAutoAssign}
+          detectedBundle={detectedBundle}
+          onAssignBundle={onAssignBundle}
           onSelectRole={(role) => {
             onSelectRole(role);
             showToast(`Switched active context to ${roleLabels[role].name}`, "success");

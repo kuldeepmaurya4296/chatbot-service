@@ -79,8 +79,8 @@ def test_provider_parity_finish_reason_and_no_silent_mock_in_production(monkeypa
 
 def test_entity_aware_conversation_memory_and_non_duplicating_continuation(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verifies session metadata preserves EntityConversationContext and drives multi-part continuation."""
-    sid, _, _ = session_manager.get_or_create_session(None, "emp_test_p4", "finance")
-    session_manager.save_user_message(sid, "emp_test_p4", "Last month Sales department ki paid invoices dikhao")
+    sid, _, _ = session_manager.get_or_create_session(None, "emp_test_p4", "finance", company_id="comp-A")
+    session_manager.save_user_message(sid, "emp_test_p4", "Last month Sales department ki paid invoices dikhao", company_id="comp-A")
 
     chunks = [
         RetrievedChunk(
@@ -112,7 +112,7 @@ def test_entity_aware_conversation_memory_and_non_duplicating_continuation(monke
     assert res1["continuation_available"] is True
     assert res1["truncated"] is True
 
-    persisted_ctx = session_manager.get_entity_context(sid, "emp_test_p4")
+    persisted_ctx = session_manager.get_entity_context(sid, "emp_test_p4", company_id="comp-A")
     assert persisted_ctx["company_id"] == "comp-A"
     assert persisted_ctx["department"] == "Sales"
     assert "FISIPL2526IN001" in persisted_ctx["entity_ids"]
@@ -141,4 +141,40 @@ def test_entity_aware_conversation_memory_and_non_duplicating_continuation(monke
     })  # type: ignore[arg-type]
     assert "WITHOUT repeating earlier lines" in captured_prompts[0]
     assert res2["continuation_available"] is False
-    assert session_manager.get_entity_context(sid, "emp_test_p4")["continuation"]["pending"] is False
+    assert session_manager.get_entity_context(sid, "emp_test_p4", company_id="comp-A")["continuation"]["pending"] is False
+
+    # Turn 3: dangling lead-in truncation (", here") is detected and history-based "continue" preserves anchor chunks
+    assert nodes._is_truncated_response("Hello ATUL BANGRE, based on the ERP database records, here") is True
+    assert nodes._find_last_non_continuation_question([
+        {"role": "user", "content": "my current role"},
+        {"role": "assistant", "content": "Hello ATUL BANGRE, based on the ERP database records, here"},
+        {"role": "user", "content": "continue"},
+    ]) == "my current role"
+
+    # Self-reference enrichment works deterministically even when QUERY_REWRITE=False
+    monkeypatch.setattr(settings, "query_rewrite", False)
+    condensed = nodes.condense_query_node({
+        "user_id": "atul_bangre",
+        "role": "super-admin",
+        "question": "my current role",
+        "history": [],
+        "user_identity": {"user_id": "atul_bangre", "name": "ATUL BANGRE", "role": "super-admin"},
+    })  # type: ignore[arg-type]
+    assert condensed["search_query"].startswith("ATUL BANGRE")
+
+    hetero_chunks = [
+        RetrievedChunk(text="ATUL BANGRE Super Admin", source="mongo:users", department="general", access_level="employee", score=1.0, chunk_index=0),
+        RetrievedChunk(text="FAQ unrelated", source="mongo:faqs", department="general", access_level="employee", score=0.4, chunk_index=1),
+    ]
+    monkeypatch.setattr(nodes, "retrieve", lambda q, **kw: hetero_chunks if "ATUL BANGRE" in q and "my current role" in q else [])
+    ret_out = nodes.retrieve_node({
+        "user_id": "atul_bangre",
+        "role": "super-admin",
+        "status": "authorized",
+        "question": "continue",
+        "search_query": "continue",
+        "user_identity": {"user_id": "atul_bangre", "name": "ATUL BANGRE", "role": "super-admin"},
+        "entity_context": {"continuation": {"pending": True, "question": "my current role", "delivered_chunk_count": 1}},
+        "history": [{"role": "user", "content": "my current role"}, {"role": "assistant", "content": "Hello ATUL BANGRE, based on the ERP database records, here"}],
+    })  # type: ignore[arg-type]
+    assert ret_out["chunks"][0].source == "mongo:users"

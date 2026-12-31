@@ -54,7 +54,7 @@ COLLECTION_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
 _UNIVERSAL_FILTER_KEYS: frozenset[str] = frozenset({
     "status", "priority", "department", "assignee", "owner", "customer",
     "marketplace", "plan", "scope_type", "kpi_code", "employee", "stage",
-    "bi_flow", "source_type", "role",
+    "bi_flow", "source_type", "role", "comparison_mode",
 })
 
 _BLOCKED_KEYS: frozenset[str] = frozenset({
@@ -140,6 +140,8 @@ def _extract_period_spec(q_lower: str) -> DateRangeSpec | None:
     for phrase, token in patterns:
         if phrase in q_lower:
             return DateRangeSpec(period=token)
+    if lm := re.search(r"\blast\s+(\d{1,2})\s+months?\b", q_lower):
+        return DateRangeSpec(period=f"last_{int(lm.group(1))}_months")
     if qm := re.search(r"\b(q[1-4](?:\s*(?:fy)?\s*\d{2,4}(?:\s*-\s*\d{2,4})?)?)\b", q_lower):
         return DateRangeSpec(period=qm.group(1))
     if fym := re.search(r"\b(fy[\s_-]*\d{2,4}(?:-\d{2,4})?)\b", q_lower):
@@ -183,8 +185,21 @@ def _classify_cross_or_trend(q_lower: str) -> StructuredQueryPlan | None:
     dept = _extract_department_filter(q_lower)
     filters = {"department": dept} if dept else {}
 
-    if any(k in q_lower for k in ("trend", "over time", "month-over-month", "monthly growth", "last 6 months", "trajectory", "historical")):
+    trend_phrases = (
+        "trend", "over time", "month-over-month", "month over month",
+        "month-by-month", "month by month", "monthly growth", "monthly comparison",
+        "revenue comparison", "compare monthly", "monthly breakdown", "last 6 months",
+        "last 12 months", "trajectory", "historical", "year-over-year",
+        "year over year", "year on year", "quarter-over-quarter",
+    )
+    is_trend_word = bool(re.search(r"\b(?:mom|yoy|qoq)\b", q_lower))
+    is_monthly_series = "monthly" in q_lower and any(w in q_lower for w in ("revenue", "invoice", "kpi", "score", "comparison", "series", "growth", "history"))
+    if any(k in q_lower for k in trend_phrases) or is_trend_word or is_monthly_series:
         ents = ["invoices"] if any(w in q_lower for w in ("revenue", "invoice", "mrr", "subscription")) else ["kpiperformancerecords", "scoresnapshots"]
+        if any(w in q_lower for w in ("year-over-year", "year over year", "year on year")) or re.search(r"\byoy\b", q_lower):
+            filters["comparison_mode"] = "yoy"
+        elif any(w in q_lower for w in ("month", "monthly", "comparison")) or re.search(r"\bmom\b", q_lower):
+            filters["comparison_mode"] = "mom"
         return StructuredQueryPlan(intent="HISTORICAL_TREND", entities=ents, filters=filters, date_range=dr, group_by=["month"])
 
     is_lead_funnel = any(w in q_lower for w in ("lead", "leads", "funnel")) and any(w in q_lower for w in ("convert", "paid", "revenue", "client"))
@@ -256,20 +271,50 @@ def _classify_list_export_or_entity(raw_q: str, q_lower: str) -> StructuredQuery
     if any(h in q_lower for h in ("export ", "download csv", "download json", "download xlsx", "download pdf", "xlsx", "excel", "pdf report")):
         return StructuredQueryPlan(intent="EXPORT_REQUEST", entities=["invoices"] if "invoice" in q_lower else ["clientaccounts"], date_range=dr)
 
-    is_list_verb = any(h in q_lower for h in ("show all ", "list all ", "find all ", "all ", "sabhi ", "saare ", "filter ", "high-priority", "high priority", "overdue ", "pending "))
+    is_list_verb = any(
+        h in q_lower
+        for h in (
+            "show all ", "list all ", "find all ", "all ", "sabhi ", "saare ",
+            "filter ", "high-priority", "high priority", "medium-priority", "low-priority",
+            "in-progress", "in progress", "overdue ", "pending ",
+            "employees with", "which employees", "assignees with",
+        )
+    )
     if is_list_verb and any(w in q_lower for w in ("task", "tasks")):
         filters: dict[str, Any] = {}
         if "high-priority" in q_lower or "high priority" in q_lower:
             filters["priority"] = "High"
-        elif "medium" in q_lower:
+        elif "medium-priority" in q_lower or "medium priority" in q_lower or "medium" in q_lower:
             filters["priority"] = "Medium"
-        for st, val in (("completed", "Completed"), ("in progress", "In Progress"), ("cancelled", "Cancelled"), ("overdue", "Overdue")):
+        elif "low-priority" in q_lower or "low priority" in q_lower:
+            filters["priority"] = "Low"
+        for st, val in (
+            ("completed", "Completed"),
+            ("in-progress", "In Progress"),
+            ("in progress", "In Progress"),
+            ("in_progress", "In Progress"),
+            ("cancelled", "Cancelled"),
+            ("overdue", "Overdue"),
+            ("pending", "Pending"),
+        ):
             if st in q_lower:
                 filters["status"] = val
                 break
         if asg := _extract_assignee_filter(raw_q):
             filters["assignee"] = asg
-        return StructuredQueryPlan(intent="FILTERED_LIST", entities=["tasks"], filters=filters, date_range=dr, sort=SortSpec(field="createdAt", direction="desc"))
+        wants_emp_group = bool(
+            re.search(r"\b(?:employees?|assignees?|team members?)\b", q_lower)
+            or any(g in q_lower for g in ("by employee", "per employee", "by assignee", "per assignee", "grouped by"))
+        )
+        grp = ["assignee"] if (wants_emp_group and "assignee" not in filters) else []
+        return StructuredQueryPlan(
+            intent="FILTERED_LIST",
+            entities=["tasks"],
+            filters=filters,
+            date_range=dr,
+            group_by=grp,
+            sort=SortSpec(field="createdAt", direction="desc"),
+        )
 
     if is_list_verb and any(w in q_lower for w in ("client", "clients", "account", "leads", "lead", "ticket", "tickets")):
         col = "leads" if "lead" in q_lower else ("supporttickets" if "ticket" in q_lower else "clientaccounts")
@@ -372,7 +417,13 @@ def validate_query_plan(
         elif spec.access_level not in allowed_levels:
             inaccessible.append(col)
 
-    if inaccessible and plan.intent not in ("CROSS_MODULE_ANALYTICS",):
+    allow_partial_funnel = (
+        plan.intent == "CROSS_MODULE_ANALYTICS"
+        and plan.filters.get("bi_flow") == "sales_funnel"
+        and norm_role != "client"
+        and set(inaccessible).issubset({"invoices"})
+    )
+    if inaccessible and not allow_partial_funnel:
         return PlanValidationOutcome(
             valid=False,
             authorized=False,
@@ -393,7 +444,7 @@ def validate_query_plan(
 
     return PlanValidationOutcome(
         valid=len(errors) == 0,
-        authorized=len(inaccessible) == 0 or plan.intent == "CROSS_MODULE_ANALYTICS",
+        authorized=len(inaccessible) == 0 or allow_partial_funnel,
         plan=plan,
         errors=errors,
         inaccessible_collections=inaccessible,

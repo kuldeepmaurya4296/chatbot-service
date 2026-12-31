@@ -155,12 +155,12 @@ export async function getEntityRecordsBatch(
   return fetchEntityJson<BatchPagePayload>(url, authToken);
 }
 
-/** Downloads complete accessible entity records as CSV or JSON via Blob trigger. */
+/** Downloads complete accessible entity records as CSV, JSON, XLSX, or PDF via Blob trigger. */
 export async function downloadEntityExport(
   apiUrl: string,
   authToken: string,
   identifier: string,
-  fmt: "csv" | "json",
+  fmt: "csv" | "json" | "xlsx" | "pdf",
   relationName?: string
 ): Promise<void> {
   const url = buildEntityEndpointUrl(apiUrl, "/export", {

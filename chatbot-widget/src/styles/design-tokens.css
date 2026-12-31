@@ -11,10 +11,10 @@
   --fkh-surface-hover: #f8fafc;
   --fkh-surface-active: #edf2f7;
 
-  /* Text & Content */
-  --fkh-text-primary: #172033;
-  --fkh-text-secondary: #475569;
-  --fkh-text-muted: #5c6b82;
+  /* Text & Content (WCAG AA/AAA High-Readability Palette) */
+  --fkh-text-primary: #0b1220;
+  --fkh-text-secondary: #1e293b;
+  --fkh-text-muted: #475569;
   --fkh-text-inverse: #ffffff;
 
   /* Primary Brand Accent (Royal Blue) */
@@ -78,9 +78,9 @@
   /* 24px */
 
   --fkh-leading-tight: 1.25;
-  --fkh-leading-snug: 1.375;
-  --fkh-leading-normal: 1.5;
-  --fkh-leading-relaxed: 1.625;
+  --fkh-leading-snug: 1.4;
+  --fkh-leading-normal: 1.55;
+  --fkh-leading-relaxed: 1.72;
 
   /* Spacing Tokens */
   --fkh-space-1: 0.25rem;
@@ -129,4 +129,84 @@
   --fkh-transition-fast: 150ms cubic-bezier(0.16, 1, 0.3, 1);
   --fkh-transition-normal: 220ms cubic-bezier(0.16, 1, 0.3, 1);
   --fkh-transition-slow: 300ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+
+/* Light mode token aliases used across Entity Explorer and modal surfaces */
+:root {
+  --fkh-bg-primary: var(--fkh-surface-card);
+  --fkh-bg-secondary: var(--fkh-surface-subtle);
+  --fkh-border-subtle: var(--fkh-border-default);
+}
+
+/* ==========================================================================
+   DARK MODE DESIGN TOKENS (WCAG AA/AAA High-Contrast Slate Palette)
+   Activated via data-theme="dark" on :root and/or .fkh-workspace-root.
+   ========================================================================== */
+:root[data-theme="dark"],
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Brand & Neutral Palette */
+  --fkh-bg-canvas: #0b0f17;
+  --fkh-surface-card: #111827;
+  --fkh-surface-subtle: #182235;
+  --fkh-surface-hover: #1e293b;
+  --fkh-surface-active: #243247;
+  --fkh-bg-primary: #111827;
+  --fkh-bg-secondary: #182235;
+
+  /* Text & Content */
+  --fkh-text-primary: #f1f5f9;
+  --fkh-text-secondary: #cbd5e1;
+  --fkh-text-muted: #94a3b8;
+  --fkh-text-inverse: #ffffff;
+
+  /* Enterprise Accent Colors */
+  --fkh-accent-primary: #3b82f6;
+  --fkh-accent-primary-hover: #60a5fa;
+  --fkh-accent-subtle: rgba(59, 130, 246, 0.16);
+  --fkh-accent-border: rgba(96, 165, 250, 0.35);
+
+  /* Workspace Canvas Backdrop */
+  --fkh-chat-ambient-bg:
+    radial-gradient(circle at 18% 0%, rgba(59, 130, 246, 0.1) 0%, transparent 46%),
+    radial-gradient(circle at 82% 8%, rgba(16, 163, 127, 0.08) 0%, transparent 42%),
+    #0b0f17;
+
+  /* Borders & Hairlines */
+  --fkh-border-default: #263143;
+  --fkh-border-light: #1e293b;
+  --fkh-border-subtle: #263143;
+  --fkh-border-focus: #60a5fa;
+  --fkh-border-strong: #334155;
+
+  /* Semantic Status Colors */
+  --fkh-success: #10b981;
+  --fkh-success-subtle: rgba(16, 185, 129, 0.16);
+  --fkh-success-border: rgba(52, 211, 153, 0.35);
+  --fkh-success-text: #34d399;
+
+  --fkh-warning: #f59e0b;
+  --fkh-warning-subtle: rgba(245, 158, 11, 0.16);
+  --fkh-warning-border: rgba(251, 191, 36, 0.35);
+  --fkh-warning-text: #fbbf24;
+
+  --fkh-danger: #f87171;
+  --fkh-danger-subtle: rgba(239, 68, 68, 0.16);
+  --fkh-danger-border: rgba(248, 113, 113, 0.38);
+  --fkh-danger-text: #fca5a5;
+
+  --fkh-info: #60a5fa;
+  --fkh-info-subtle: rgba(59, 130, 246, 0.16);
+  --fkh-info-border: rgba(96, 165, 250, 0.35);
+  --fkh-info-text: #93c5fd;
+
+  /* Elevated Dark Shadows */
+  --fkh-shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.35);
+  --fkh-shadow-sm: 0 2px 6px 0 rgba(0, 0, 0, 0.42), 0 1px 2px -1px rgba(0, 0, 0, 0.35);
+  --fkh-shadow-md: 0 8px 20px -4px rgba(0, 0, 0, 0.5), 0 4px 8px -2px rgba(0, 0, 0, 0.38);
+  --fkh-shadow-lg: 0 16px 36px -6px rgba(0, 0, 0, 0.6), 0 8px 16px -4px rgba(0, 0, 0, 0.45);
+  --fkh-shadow-floating: 0 24px 54px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(148, 163, 184, 0.14);
+  --fkh-shadow-composer: 0 4px 20px -4px rgba(0, 0, 0, 0.48), 0 2px 8px -2px rgba(0, 0, 0, 0.36);
 }

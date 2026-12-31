@@ -38,7 +38,11 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
     sessionIdRef.current = propSessionId;
   }, [propSessionId]);
 
-  const updateMessages = (updater: (prev: UIMessage[]) => UIMessage[], notifyParent = false) => {
+  const updateMessages = (
+    updater: (prev: UIMessage[]) => UIMessage[],
+    notifyParent = false,
+    resetBackendSession = false
+  ) => {
     const nextMsgs = updater(messagesRef.current);
     messagesRef.current = nextMsgs;
     setMessages(nextMsgs);
@@ -46,6 +50,7 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
       onSessionChange({
         id: sessionIdRef.current || "",
         backendSessionId: sessionIdRef.current,
+        resetBackendSession,
         messages: nextMsgs,
         title: generateSessionTitle(nextMsgs),
       });
@@ -141,6 +146,11 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
           sessionIdRef.current = newSid;
           setSessionId(newSid);
         },
+        onSessionReset: () => {
+          sessionIdRef.current = undefined;
+          setSessionId(undefined);
+          updateMessages((prev) => prev, true, true);
+        },
         onToken: (token) => {
           updateMessages((prev) =>
             prev.map((msg) =>
@@ -150,12 +160,17 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
             )
           );
         },
-        onDone: (sources) => {
+        onDone: (sources, meta) => {
           updateMessages(
             (prev) =>
               prev.map((msg) =>
                 msg.id === assistantMsgId
-                  ? { ...msg, isStreaming: false, sources }
+                  ? {
+                      ...msg,
+                      isStreaming: false,
+                      sources,
+                      continuationAvailable: Boolean(meta?.continuationAvailable),
+                    }
                   : msg
               ),
             true
@@ -229,6 +244,11 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
           sessionIdRef.current = newSid;
           setSessionId(newSid);
         },
+        onSessionReset: () => {
+          sessionIdRef.current = undefined;
+          setSessionId(undefined);
+          updateMessages((prev) => prev, true, true);
+        },
         onToken: (token) => {
           updateMessages((prev) =>
             prev.map((msg) =>
@@ -238,12 +258,17 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
             )
           );
         },
-        onDone: (sources) => {
+        onDone: (sources, meta) => {
           updateMessages(
             (prev) =>
               prev.map((msg) =>
                 msg.id === newAssistantMsgId
-                  ? { ...msg, isStreaming: false, sources }
+                  ? {
+                      ...msg,
+                      isStreaming: false,
+                      sources,
+                      continuationAvailable: Boolean(meta?.continuationAvailable),
+                    }
                   : msg
               ),
             true

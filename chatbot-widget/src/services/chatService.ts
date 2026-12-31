@@ -5,9 +5,28 @@ import type { BackendChatMessage, SSETokenEvent } from "../types/chat.ts";
 
 export interface StreamCallbacks {
   onToken: (token: string) => void;
-  onDone: (sources: string[]) => void;
+  onDone: (sources: string[], meta?: { continuationAvailable?: boolean; truncated?: boolean }) => void;
   onError: (errorMessage: string) => void;
   onSessionId?: (sessionId: string) => void;
+  onSessionReset?: () => void;
+}
+
+/**
+ * Determines whether a failed chat request should detach a stale/cross-tenant backend session_id and retry once cleanly.
+ */
+export function shouldRetryDetachedSession(
+  statusCode: number,
+  sentSessionId: string | null | undefined,
+  errorDetail: string,
+  temporary: boolean
+): boolean {
+  if (temporary || !sentSessionId) {
+    return false;
+  }
+  if (statusCode === 404) {
+    return true;
+  }
+  return statusCode === 403 && /session belongs to another/i.test(errorDetail);
 }
 
 /**
@@ -48,6 +67,19 @@ export function parseSSELine(line: string): SSETokenEvent | null {
   }
 }
 
+async function extractErrorDetail(response: Response): Promise<string> {
+  try {
+    const raw = await response.text();
+    if (!raw) return "";
+    const parsed = JSON.parse(raw) as { detail?: unknown; message?: unknown };
+    if (typeof parsed?.detail === "string") return parsed.detail;
+    if (typeof parsed?.message === "string") return parsed.message;
+    return raw;
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Streams chat completion tokens via POST /chat and dispatches parsed SSE events.
  */
@@ -70,40 +102,51 @@ export async function streamChatResponse(
   const cleanBaseUrl = apiUrl.replace(/\/+$/, "");
   const endpoint = `${cleanBaseUrl}/chat`;
 
-  const requestBody: Record<string, unknown> = { message, history };
-  if (temporary) {
-    requestBody.temporary = true;
-  } else if (sessionId) {
-    requestBody.session_id = sessionId;
+  const executeFetch = async (activeSid?: string | null): Promise<Response | null> => {
+    const requestBody: Record<string, unknown> = { message, history };
+    if (temporary) {
+      requestBody.temporary = true;
+    } else if (activeSid) {
+      requestBody.session_id = activeSid;
+    }
+    try {
+      return await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token.trim()}`,
+        },
+        body: JSON.stringify(requestBody),
+        signal,
+      });
+    } catch {
+      if (!signal.aborted) {
+        callbacks.onError("Unable to connect to the server. Please check your network and try again.");
+      }
+      return null;
+    }
+  };
+
+  let response = await executeFetch(sessionId);
+  if (!response) return;
+
+  if (!response.ok) {
+    const detail = await extractErrorDetail(response);
+    if (shouldRetryDetachedSession(response.status, sessionId, detail, temporary)) {
+      callbacks.onSessionReset?.();
+      response = await executeFetch(undefined);
+      if (!response) return;
+    }
   }
 
-  let response: Response;
-  try {
-    response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token.trim()}`,
-      },
-      body: JSON.stringify(requestBody),
-      signal,
-    });
-  } catch (err: unknown) {
-    if (signal.aborted) {
-      return;
-    }
-    callbacks.onError("Unable to connect to the server. Please check your network and try again.");
+  if (!response.ok) {
+    callbacks.onError(getFriendlyErrorMessage(response.status));
     return;
   }
 
   const headerSid = response.headers.get("X-Session-ID");
   if (headerSid && callbacks.onSessionId) {
     callbacks.onSessionId(headerSid);
-  }
-
-  if (!response.ok) {
-    callbacks.onError(getFriendlyErrorMessage(response.status));
-    return;
   }
 
   if (!response.body) {
@@ -134,7 +177,10 @@ export async function streamChatResponse(
         }
         if (event.done) {
           receivedTerminalEvent = true;
-          callbacks.onDone(event.sources ?? []);
+          callbacks.onDone(event.sources ?? [], {
+            continuationAvailable: Boolean(event.continuation_available),
+            truncated: Boolean(event.truncated),
+          });
         }
       }
     }

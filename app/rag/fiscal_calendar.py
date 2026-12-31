@@ -214,6 +214,15 @@ def _parse_relative_keyword(norm: str, now_ist: datetime) -> FiscalPeriod | None
         return _full_fy_period(cur_fy)
     if norm in ("previous_fy", "last_fy", "last fy", "previous fy", "previous_financial_year"):
         return _full_fy_period(cur_fy - 1)
+    if m_span := re.fullmatch(r"last_(\d{1,2})_months?", norm.replace(" ", "_")):
+        months_n = max(1, min(36, int(m_span.group(1))))
+        total_m = (now_ist.year * 12 + (now_ist.month - 1)) - (months_n - 1)
+        sy, sm = divmod(total_m, 12)
+        sm += 1
+        last_d = calendar.monthrange(now_ist.year, now_ist.month)[1]
+        s_ist = datetime(sy, sm, 1, 0, 0, 0, tzinfo=IST)
+        e_ist = datetime(now_ist.year, now_ist.month, last_d, 23, 59, 59, 999999, tzinfo=IST)
+        return _ist_bounds_to_period(s_ist, e_ist, f"Last {months_n} Months", f"{months_n}_months")
     return None
 
 

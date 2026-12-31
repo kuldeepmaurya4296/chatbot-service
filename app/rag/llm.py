@@ -18,7 +18,7 @@ class LLMProviderError(RuntimeError):
 
 @dataclass
 class LLMStreamMeta:
-    """Tracks finish reason, truncation, content filtering, and active model limits per request."""
+    """Tracks finish reason, truncation, content filtering, partial text, and fallback per request."""
 
     provider: str = "mock"
     model: str = ""
@@ -26,10 +26,15 @@ class LLMStreamMeta:
     truncated: bool = False
     content_filtered: bool = False
     max_output_tokens: int = 500
+    partial_text: str = ""
+    used_fallback: str | None = None
 
 
 _STREAM_META_VAR: contextvars.ContextVar[LLMStreamMeta | None] = contextvars.ContextVar(
     "chatbot_llm_stream_meta", default=None
+)
+_SKIP_GEMINI_IN_TURN_VAR: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "chatbot_skip_gemini_in_turn", default=False
 )
 
 
@@ -37,6 +42,12 @@ def get_last_stream_meta() -> dict[str, object]:
     """Returns metadata dict for the most recent stream_llm call in this execution context."""
     meta = _STREAM_META_VAR.get()
     return asdict(meta) if meta is not None else asdict(LLMStreamMeta())
+
+
+def reset_stream_meta() -> None:
+    """Resets execution-local stream metadata cleanly before starting a fresh generation."""
+    _STREAM_META_VAR.set(None)
+    _SKIP_GEMINI_IN_TURN_VAR.set(False)
 
 
 def _is_production_env() -> bool:
@@ -89,7 +100,10 @@ def stream_llm(
     skip_primary: bool = False,
 ) -> Generator[str, None, None]:
     """Routes to the configured provider, tracking finish reasons and forbidding silent production mocks."""
+    from app.middleware.metrics import metrics_registry  # noqa: PLC0415
+
     provider = settings.llm_provider.lower()
+    metrics_registry.inc("chatbot_llm_calls_total", {"provider": provider})
     max_out = _resolved_max_output_tokens()
     _STREAM_META_VAR.set(LLMStreamMeta(provider=provider, model=settings.llm_model, max_output_tokens=max_out))
 
@@ -234,12 +248,40 @@ def _trim_oversized_payload(messages: list[dict[str, str]]) -> list[dict[str, st
 
 
 def _extract_gemini_chunk_text(chunk: object) -> str:
-    """Extracts text from a Gemini stream chunk while ignoring metadata-only chunks safely."""
+    """Extracts text from a Gemini stream or completion response without crashing on metadata chunks."""
     try:
         text = getattr(chunk, "text", None)
-        return text if isinstance(text, str) else ""
-    except ValueError:
+        if isinstance(text, str) and text:
+            return text
+    except (ValueError, IndexError, AttributeError):
+        pass
+    candidates = getattr(chunk, "candidates", None) or []
+    if not candidates:
         return ""
+    content = getattr(candidates[0], "content", None)
+    parts = getattr(content, "parts", None) or []
+    texts = [str(getattr(p, "text", "")) for p in parts if getattr(p, "text", None)]
+    return "".join(texts)
+
+
+def _append_stream_text(text: str) -> None:
+    """Appends yielded token text to execution-local metadata partial buffer."""
+    if not text:
+        return
+    meta = _STREAM_META_VAR.get() or LLMStreamMeta()
+    meta.partial_text += text
+    _STREAM_META_VAR.set(meta)
+
+
+def _mark_stream_truncated(model_name: str, reason: str, fallback: str | None = None) -> None:
+    """Marks active stream metadata truncated with an explicit finish reason."""
+    meta = _STREAM_META_VAR.get() or LLMStreamMeta()
+    meta.model = model_name
+    meta.truncated = True
+    meta.finish_reason = reason
+    if fallback:
+        meta.used_fallback = fallback
+    _STREAM_META_VAR.set(meta)
 
 
 def _record_finish_reason(model_name: str, fin: object) -> None:
@@ -249,12 +291,20 @@ def _record_finish_reason(model_name: str, fin: object) -> None:
     if fin is None:
         _STREAM_META_VAR.set(meta)
         return
-    fin_str = str(getattr(fin, "name", fin)).strip().lower()
-    meta.finish_reason = fin_str
-    if fin_str in ("length", "max_tokens", "2", "finishreason.max_tokens"):
+    raw_val = getattr(fin, "value", fin)
+    raw_label = str(getattr(fin, "name", fin)).strip().lower()
+    if raw_val == 1 or raw_label in ("stop", "1", "finishreason.stop", "finish_reason_stop"):
+        meta.finish_reason = "stop"
+    elif raw_val == 2 or raw_label in ("length", "max_tokens", "2", "finishreason.max_tokens", "finish_reason_max_tokens"):
+        meta.finish_reason = "length" if raw_label == "length" else "max_tokens"
         meta.truncated = True
-    if fin_str in ("content_filter", "safety", "recitation", "3", "4", "finishreason.safety"):
+    elif raw_val in (3, 4, 6, 7, 8) or any(
+        tok in raw_label for tok in ("content_filter", "safety", "recitation", "blocklist", "prohibited", "spii")
+    ):
+        meta.finish_reason = raw_label if not isinstance(raw_val, int) else ("safety" if raw_val == 3 else "content_filter")
         meta.content_filtered = True
+    else:
+        meta.finish_reason = raw_label
     _STREAM_META_VAR.set(meta)
 
 
@@ -281,6 +331,7 @@ def _stream_single_groq_attempt(
             if str(choice.finish_reason).lower() == "content_filter":
                 raise LLMProviderError(f"Groq stream blocked by content_filter on {model_name}.")
         if choice.delta.content:
+            _append_stream_text(choice.delta.content)
             yield choice.delta.content
 
 
@@ -337,6 +388,7 @@ def _stream_openai(messages: list[dict[str, str]]) -> Generator[str, None, None]
                 if str(choice.finish_reason).lower() == "content_filter":
                     raise LLMProviderError("OpenAI stream blocked by content_filter.")
             if choice.delta.content:
+                _append_stream_text(choice.delta.content)
                 yield choice.delta.content
     except LLMProviderError:
         raise
@@ -354,15 +406,31 @@ def _extract_gemini_finish_reason(chunk: object) -> object:
     return getattr(candidates[0], "finish_reason", None)
 
 
-def _is_abnormal_gemini_finish(finish_reason: object) -> bool:
-    """Returns True when Gemini terminated due to token limit, safety, or non-STOP reason."""
+def _is_gemini_length_finish(finish_reason: object) -> bool:
+    """Returns True when Gemini stopped because max_output_tokens was reached."""
     if finish_reason is None:
         return False
     raw_val = getattr(finish_reason, "value", finish_reason)
     if isinstance(raw_val, int):
-        return raw_val not in (0, 1)
-    label = str(finish_reason).strip().upper()
-    return label not in ("", "0", "1", "STOP", "FINISH_REASON_UNSPECIFIED", "FINISHREASON.STOP", "FINISHREASON.FINISH_REASON_UNSPECIFIED")
+        return raw_val == 2
+    label = str(getattr(finish_reason, "name", finish_reason)).strip().upper()
+    return label in ("2", "MAX_TOKENS", "LENGTH", "FINISH_REASON_MAX_TOKENS", "FINISHREASON.MAX_TOKENS")
+
+
+def _is_gemini_safety_finish(finish_reason: object) -> bool:
+    """Returns True when Gemini blocked output due to safety, recitation, or policy filters."""
+    if finish_reason is None:
+        return False
+    raw_val = getattr(finish_reason, "value", finish_reason)
+    if isinstance(raw_val, int):
+        return raw_val in (3, 4, 6, 7, 8)
+    label = str(getattr(finish_reason, "name", finish_reason)).strip().upper()
+    return any(tok in label for tok in ("SAFETY", "RECITATION", "CONTENT_FILTER", "BLOCKLIST", "PROHIBITED", "SPII"))
+
+
+def _is_abnormal_gemini_finish(finish_reason: object) -> bool:
+    """Returns True when Gemini terminated due to token limit, safety, or non-STOP reason."""
+    return _is_gemini_length_finish(finish_reason) or _is_gemini_safety_finish(finish_reason)
 
 
 def _get_gemini_models(primary: str) -> list[str]:
@@ -391,12 +459,56 @@ def _build_gemini_chat_inputs(
     return system_content, gemini_history, last_user
 
 
+def _send_gemini_message(
+    chat: object,  # genai.ChatSession instance
+    last_user: str,
+    *,
+    stream: bool,
+    timeout: float = 10.0,
+) -> object:
+    """Calls Gemini chat.send_message with bounded timeout and retry disabled to prevent stalls."""
+    import inspect  # noqa: PLC0415
+
+    send_fn = getattr(chat, "send_message")
+    try:
+        sig = inspect.signature(send_fn)
+        accepts_req_opts = "request_options" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+    except (ValueError, TypeError):
+        accepts_req_opts = False
+    if accepts_req_opts:
+        return send_fn(last_user, stream=stream, request_options={"timeout": timeout, "retry": None})
+    return send_fn(last_user, stream=stream)
+
+
+def _fallback_gemini_non_stream(
+    model: object,  # genai.GenerativeModel instance
+    model_name: str,
+    last_user: str,
+) -> str:
+    """Executes non-streaming Gemini completion fallback while validating finish reason and partial caps."""
+    resp = _send_gemini_message(model, last_user, stream=False, timeout=8.0)
+    fin = _extract_gemini_finish_reason(resp)
+    _record_finish_reason(model_name, fin)
+    meta = _STREAM_META_VAR.get() or LLMStreamMeta()
+    meta.used_fallback = "non_stream"
+    _STREAM_META_VAR.set(meta)
+    if _is_gemini_safety_finish(fin):
+        raise LLMProviderError(f"Gemini non-stream response blocked on {model_name}: finish_reason={fin}")
+    return _extract_gemini_chunk_text(resp)
+
+
 def _stream_gemini(
     messages: list[dict[str, str]],
     skip_primary: bool = False,
 ) -> Generator[str, None, None]:
-    """Streams tokens from Gemini API while guarding against partial or truncated streams."""
+    """Streams Gemini tokens, preserving capped partial text and falling back cleanly to non-stream when needed."""
     import google.generativeai as genai  # noqa: PLC0415
+
+    if _SKIP_GEMINI_IN_TURN_VAR.get() and not _is_production_env() and _has_valid_key(settings.groq_api_key):
+        yield from _stream_groq(messages, skip_primary=settings.llm_model.lower().startswith("gemini"))
+        return
 
     genai.configure(api_key=settings.gemini_api_key, transport="rest")
     system_content, gemini_history, last_user = _build_gemini_chat_inputs(messages)
@@ -406,35 +518,67 @@ def _stream_gemini(
     last_err: Exception | None = None
     for model_name in models:
         yielded, last_finish = False, None
+        model = genai.GenerativeModel(
+            model_name=model_name,
+            system_instruction=system_content or None,
+            generation_config={
+                "temperature": settings.llm_temperature,
+                "max_output_tokens": _resolved_max_output_tokens(),
+            },
+        )
+        chat = model.start_chat(history=gemini_history)
         try:
-            model = genai.GenerativeModel(
-                model_name=model_name,
-                system_instruction=system_content or None,
-                generation_config={
-                    "temperature": settings.llm_temperature,
-                    "max_output_tokens": _resolved_max_output_tokens(),
-                },
-            )
-            response = model.start_chat(history=gemini_history).send_message(last_user, stream=True)
-            for chunk in response:
+            response = _send_gemini_message(chat, last_user, stream=True, timeout=8.0)
+            for chunk in response:  # type: ignore[attr-defined]
                 fin = _extract_gemini_finish_reason(chunk)
                 if fin is not None:
                     last_finish = fin
                     _record_finish_reason(model_name, fin)
+                    if _is_gemini_safety_finish(fin):
+                        raise LLMProviderError(f"Gemini stream blocked on {model_name}: finish_reason={fin}")
                 text = _extract_gemini_chunk_text(chunk)
                 if text:
+                    _append_stream_text(text)
                     yield text
                     yielded = True
-            if _is_abnormal_gemini_finish(last_finish):
-                raise LLMProviderError(f"Gemini stream stopped early on {model_name}: finish_reason={last_finish}")
+            if _is_gemini_length_finish(last_finish) and yielded:
+                _mark_stream_truncated(model_name, "max_tokens")
+                return
             if yielded:
                 return
+        except LLMProviderError:
+            raise
         except Exception as exc:
             if yielded:
+                _mark_stream_truncated(model_name, f"stream_interrupted:{type(exc).__name__}")
                 raise
             last_err = exc
+            if "429" in str(exc) or "quota" in str(exc).lower() or "timeout" in type(exc).__name__.lower():
+                continue
+
+        # Stream yielded no tokens or failed before first chunk -> try non-streaming completion on same model
+        try:
+            fallback_text = _fallback_gemini_non_stream(chat, model_name, last_user)
+            if fallback_text:
+                _append_stream_text(fallback_text)
+                yield fallback_text
+                return
+        except LLMProviderError:
+            raise
+        except Exception as exc:
+            last_err = exc
     if last_err:
-        raise last_err
+        if _is_production_env():
+            raise LLMProviderError(f"Gemini provider error: {type(last_err).__name__}") from last_err
+        _SKIP_GEMINI_IN_TURN_VAR.set(True)
+        if _has_valid_key(settings.groq_api_key):
+            try:
+                groq_skip = settings.llm_model.lower().startswith("gemini")
+                yield from _stream_groq(messages, skip_primary=groq_skip)
+                return
+            except Exception:
+                pass
+        yield from _stream_mock(messages, fallback_notice="[AI provider busy; answering from retrieved company documentation]")
 
 
 def _complete_groq(
@@ -518,12 +662,20 @@ def _complete_gemini(
                 system_instruction=system_content if system_content else None,
                 generation_config={"temperature": temperature, "max_output_tokens": max_tokens},
             )
-            resp = gemini_model.generate_content(user_prompt, request_options={"timeout": timeout})
+            resp = gemini_model.generate_content(
+                user_prompt,
+                request_options={"timeout": min(timeout, 5.0), "retry": None},
+            )
             if resp.text:
                 return resp.text.strip()
         except Exception:
             continue
-    return user_prompt
+    if _has_valid_key(settings.groq_api_key) and not _is_production_env():
+        groq_model = None if (settings.rewrite_model or "").startswith(("qwen", "openai/", "llama")) else "qwen/qwen3.8-27b"
+        groq_out = _complete_groq(messages, max_tokens, temperature, min(timeout, 5.0), model=groq_model)
+        if groq_out:
+            return groq_out
+    return ""
 
 
 def _complete_mock(messages: list[dict[str, str]]) -> str:

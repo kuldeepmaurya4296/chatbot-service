@@ -13,8 +13,10 @@ from slowapi.middleware import SlowAPIMiddleware
 from app.api.chat import router as chat_router
 from app.api.entities import router as entities_router
 from app.api.health import router as health_router
+from app.api.sessions import router as sessions_router
 from app.api.sync import router as sync_router
 from app.config import settings
+from app.middleware.metrics import PrometheusMetricsMiddleware, router as metrics_router
 from app.middleware.rate_limit import limiter
 
 
@@ -143,6 +145,9 @@ async def _periodic_mongo_sync() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Runs startup checks and lifespan management."""
+    from app.config import validate_staging_isolation_environment  # noqa: PLC0415
+
+    validate_staging_isolation_environment(settings)
     _validate_orchestrator_on_startup()
     _validate_collection_model_on_startup()
     asyncio.create_task(_check_and_trigger_startup_sync())
@@ -172,6 +177,7 @@ def create_app() -> FastAPI:
     application.add_exception_handler(HTTPException, _handle_http_exception)
     application.add_exception_handler(Exception, _handle_unhandled_exception)
     application.add_middleware(SlowAPIMiddleware)
+    application.add_middleware(PrometheusMetricsMiddleware)
 
     # CORS configuration allowing only origins from settings
     application.add_middleware(
@@ -184,7 +190,9 @@ def create_app() -> FastAPI:
 
     # Mount routes
     application.include_router(health_router)
+    application.include_router(metrics_router)
     application.include_router(chat_router)
+    application.include_router(sessions_router)
     application.include_router(entities_router)
     application.include_router(sync_router)
 

@@ -1,10 +1,13 @@
 """Authenticated RBAC-enforced REST endpoints for dynamic schema, entity exploration, pagination, and export."""
 from __future__ import annotations
 
+import itertools
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel
 
 from app.auth.jwt import get_current_user
 from app.config import settings
@@ -22,6 +25,14 @@ from app.rag.entity_tools import (
     get_entity_details,
     get_next_batch,
     search_entity,
+)
+from app.rag.reporting import (
+    ReportFormat,
+    ReportKind,
+    export_jobs,
+    generate_filtered_report,
+    iter_filtered_report_csv_chunks,
+    preflight_report_access,
 )
 
 _logger = logging.getLogger("chatbot.api.entities")
@@ -130,13 +141,13 @@ def get_entity_records_batch(
 @router.get("/export")
 def export_entity_endpoint(
     identifier: str = Query(..., min_length=1, max_length=200),
-    fmt: Literal["csv", "json"] = Query(default="csv"),
+    fmt: ReportFormat = Query(default="csv"),
     relation_name: str | None = Query(default=None),
     entity_type: str | None = Query(default=None),
     max_records: int = Query(default=2000, ge=1, le=5000),
     current_user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
-    """Exports complete RBAC-filtered entity records as downloadable CSV or JSON."""
+    """Exports complete RBAC-filtered entity records as downloadable CSV, JSON, XLSX, or PDF."""
     _ensure_staff_access(current_user)
     try:
         payload, media_type, filename = export_entity_data(
@@ -160,3 +171,138 @@ def export_entity_endpoint(
         media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+class ExportJobCreateRequest(BaseModel):
+    """Request body for queueing an authorized background filtered ERP report export."""
+
+    report_type: ReportKind
+    fmt: ReportFormat = "xlsx"
+    period: str | None = None
+    plan: str | None = None
+    department: str | None = None
+
+
+@router.get("/reports/export")
+def export_filtered_report_endpoint(
+    report_type: ReportKind = Query(...),
+    fmt: ReportFormat = Query(default="csv"),
+    period: str | None = Query(default=None, max_length=60),
+    plan: str | None = Query(default=None, max_length=60),
+    department: str | None = Query(default=None, max_length=60),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    """Generates and downloads filtered multi-entity ERP reports with strict RBAC and tenant scoping."""
+    _ensure_staff_access(current_user)
+    try:
+        preflight_report_access(
+            report_type,
+            role=current_user.role,
+            client_id=current_user.client_id,
+            company_id=current_user.company_id,
+        )
+        if fmt == "csv":
+            chunks = iter_filtered_report_csv_chunks(
+                report_type,
+                role=current_user.role,
+                client_id=current_user.client_id,
+                company_id=current_user.company_id,
+                period=period,
+                plan=plan,
+                department=department,
+            )
+            first_chunk = next(chunks, b"")
+            return StreamingResponse(
+                itertools.chain([first_chunk], chunks),
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{report_type}.csv"'},
+            )
+        data, mime, fname, _ = generate_filtered_report(
+            report_type,
+            role=current_user.role,
+            fmt=fmt,
+            client_id=current_user.client_id,
+            company_id=current_user.company_id,
+            period=period,
+            plan=plan,
+            department=department,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    return Response(content=data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@router.post("/exports/jobs")
+def create_export_job_endpoint(
+    body: ExportJobCreateRequest,
+    background_tasks: BackgroundTasks,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, object]:
+    """Queues an authorized background multi-entity export job with tenant ownership and expiry."""
+    _ensure_staff_access(current_user)
+    try:
+        rec = export_jobs.create_job(
+            user_id=current_user.user_id,
+            role=current_user.role,
+            company_id=current_user.company_id,
+            client_id=current_user.client_id,
+            report_type=body.report_type,
+            fmt=body.fmt,
+            period=body.period,
+            plan=body.plan,
+            department=body.department,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    background_tasks.add_task(
+        export_jobs.execute_job,
+        rec.job_id,
+        client_id=current_user.client_id,
+        period=body.period,
+        plan=body.plan,
+        department=body.department,
+    )
+    return {"job_id": rec.job_id, "status": rec.status, "expires_at": rec.expires_at}
+
+
+@router.get("/exports/jobs/{job_id}")
+def get_export_job_status(
+    job_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, object]:
+    """Returns export job progress strictly to its authenticated tenant owner."""
+    try:
+        rec = export_jobs.get_authorized_job(job_id, user_id=current_user.user_id, company_id=current_user.company_id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    if rec is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Export job not found.")
+    return {
+        "job_id": rec.job_id,
+        "status": rec.status,
+        "report_type": rec.report_type,
+        "fmt": rec.fmt,
+        "row_count": rec.row_count,
+        "filename": rec.filename,
+        "expires_at": rec.expires_at,
+    }
+
+
+@router.get("/exports/jobs/{job_id}/download")
+def download_export_job(
+    job_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    """Streams generated export artifact strictly to its owner before retention expiry."""
+    export_jobs.purge_expired_exports()
+    try:
+        rec = export_jobs.get_authorized_job(job_id, user_id=current_user.user_id, company_id=current_user.company_id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    if rec is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Export job not found.")
+    if rec.status == "expired":
+        raise HTTPException(status_code=status.HTTP_410_GONE, detail="Export artifact has expired.")
+    if rec.status != "completed" or not rec.file_path:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Export job is {rec.status}.")
+    return FileResponse(path=rec.file_path, media_type=rec.media_type, filename=rec.filename)

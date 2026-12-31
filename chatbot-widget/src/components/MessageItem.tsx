@@ -295,6 +295,17 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   <span>{copied ? "Copied" : "Copy"}</span>
                 </button>
 
+                {isLatestAssistant && onSelectPrompt && (message.continuationAvailable || /additional context sections|partial records are shown/i.test(message.content || "")) && (
+                  <button
+                    type="button"
+                    className="chat-prompt-pill-btn primary-pill"
+                    onClick={() => onSelectPrompt("continue")}
+                    aria-label="Continue generating remaining answer"
+                  >
+                    ⏭️ Continue Answer
+                  </button>
+                )}
+
                 {isLatestAssistant && onRegenerate && (
                   <button
                     type="button"

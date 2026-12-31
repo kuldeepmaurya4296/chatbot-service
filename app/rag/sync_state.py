@@ -19,19 +19,29 @@ _DEFAULT_LOCK_TTL_SECONDS = 600
 
 
 def _resolve_checkpoint_path(explicit: Path | None) -> Path:
-    """Resolves checkpoint file path from explicit arg or SYNC_CHECKPOINT_PATH env var."""
+    """Resolves checkpoint file path from explicit arg, env var, or settings.sync_checkpoint_path."""
     if explicit is not None:
         return explicit
     env_val = os.environ.get("SYNC_CHECKPOINT_PATH", "").strip()
-    return Path(env_val) if env_val else _DEFAULT_CHECKPOINT_PATH
+    if env_val:
+        return Path(env_val)
+    from app.config import settings  # noqa: PLC0415
+
+    cfg_val = getattr(settings, "sync_checkpoint_path", "").strip()
+    return Path(cfg_val) if cfg_val else _DEFAULT_CHECKPOINT_PATH
 
 
 def _resolve_lock_path(explicit: Path | None) -> Path:
-    """Resolves sync lock file path from explicit arg or SYNC_LOCK_PATH env var."""
+    """Resolves sync lock file path from explicit arg, env var, or settings.sync_lock_path."""
     if explicit is not None:
         return explicit
     env_val = os.environ.get("SYNC_LOCK_PATH", "").strip()
-    return Path(env_val) if env_val else _DEFAULT_LOCK_PATH
+    if env_val:
+        return Path(env_val)
+    from app.config import settings  # noqa: PLC0415
+
+    cfg_val = getattr(settings, "sync_lock_path", "").strip()
+    return Path(cfg_val) if cfg_val else _DEFAULT_LOCK_PATH
 
 
 class SyncLockError(Exception):

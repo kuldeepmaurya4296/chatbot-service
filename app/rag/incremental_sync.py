@@ -9,14 +9,16 @@ from typing import Any
 
 from pymongo.database import Database
 
+from app.config import settings, validate_staging_isolation_environment
 from app.rag.bm25 import invalidate_bm25_cache
 from app.rag.ingest import _get_collection
 from app.rag.mongo_catalog import APPROVED_COLLECTIONS, CollectionSpec, audit_mongo_collections
-from app.rag.mongo_ingest import _connect_mongo
+from app.rag.mongo_ingest import _connect_mongo, _filter_valid_tenant_chunks
 from app.rag.mongo_serializer import extract_record_identifier, serialize_mongo_document
 from app.rag.record_chunker import MongoChunk, chunk_record, compute_content_hash
 from app.rag.retriever import invalidate_collection_cache
 from app.rag.sync_state import CheckpointManager, SyncLockError, SyncLockManager
+from app.rag.tenant_migration import TenantLookupIndex
 
 _logger = logging.getLogger("chatbot.rag.incremental_sync")
 
@@ -162,8 +164,10 @@ def _process_candidate_doc(
     chroma_col: Any,
     current_hashes: dict[str, str],
     stats: SyncStats,
+    tenant_index: TenantLookupIndex | None = None,
+    reject_untagged: bool | None = None,
 ) -> list[MongoChunk]:
-    """Evaluates a single document for changes, prunes stale chunks if modified, and returns new chunks."""
+    """Evaluates a single document for changes, prunes stale chunks if modified, and rejects untagged operational chunks."""
     record_id = extract_record_identifier(doc)
     serialized = serialize_mongo_document(doc, collection_name=spec.name)
     doc_hash = compute_content_hash(serialized)
@@ -173,13 +177,24 @@ def _process_candidate_doc(
         return []
 
     is_modified = record_id in current_hashes
+    enforce_tagged = (
+        reject_untagged
+        if reject_untagged is not None
+        else (getattr(settings, "require_tenant_isolation", False) or getattr(settings, "app_env", "").strip().lower() == "staging")
+    )
     chunks = chunk_record(
         doc,
         serialized,
         collection_name=spec.name,
         department=spec.department,
         access_level=spec.access_level,
+        tenant_index=tenant_index,
     )
+    chunks, rejected = _filter_valid_tenant_chunks(chunks, spec.name, enforce_tagged)
+    if rejected and not chunks:
+        if is_modified:
+            prune_chunks_for_record(chroma_col, spec.name, record_id)
+        return []
 
     upsert_record_chunks(chroma_col, chunks)
 
@@ -203,6 +218,7 @@ def sync_collection_incremental(
     checkpoint_mgr: CheckpointManager,
     lookback_seconds: int = 60,
     force_full: bool = False,
+    tenant_index: TenantLookupIndex | None = None,
 ) -> SyncStats:
     """Incrementally synchronizes a single collection detecting inserts, updates, and deletions."""
     start_time = time.time()
@@ -212,12 +228,13 @@ def sync_collection_incremental(
 
     stats = SyncStats(collection_name=spec.name)
     current_hashes = dict(checkpoint.record_hashes)
+    active_index = tenant_index if tenant_index is not None else TenantLookupIndex.from_database(db)
     has_ts = _collection_has_timestamps(db, spec.name)
     mongo_filter = build_timestamp_query(watermark, lookback_seconds) if (watermark and has_ts) else {}
 
     for doc in db[spec.name].find(mongo_filter):
         if isinstance(doc, dict) and doc:
-            _process_candidate_doc(doc, spec, chroma_col, current_hashes, stats)
+            _process_candidate_doc(doc, spec, chroma_col, current_hashes, stats, tenant_index=active_index)
 
     del_count, deleted_ids = reconcile_collection_deletions(db, spec, chroma_col, current_hashes)
     stats.deleted_documents = del_count
@@ -244,9 +261,12 @@ def _sync_all_collections(
 ) -> OverallSyncResult:
     """Iterates through approved collections executing incremental sync and renewing lock heartbeat."""
     res = OverallSyncResult()
+    tenant_index = TenantLookupIndex.from_database(db)
     for spec in APPROVED_COLLECTIONS.values():
         try:
-            stats = sync_collection_incremental(db, spec, chroma_col, checkpoint_mgr, force_full=force_full)
+            stats = sync_collection_incremental(
+                db, spec, chroma_col, checkpoint_mgr, force_full=force_full, tenant_index=tenant_index
+            )
             res.collections_synced.append(stats)
             res.total_new += stats.new_documents
             res.total_modified += stats.modified_documents
@@ -266,6 +286,7 @@ def sync_mongodb_incremental(
     lock_ttl: int = 600,
 ) -> OverallSyncResult:
     """Coordinates full or incremental synchronization across all approved MongoDB collections."""
+    validate_staging_isolation_environment(settings)
     start_time = time.time()
     lock_mgr = SyncLockManager(ttl_seconds=lock_ttl)
     lock_mgr.acquire()

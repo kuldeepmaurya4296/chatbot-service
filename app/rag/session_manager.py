@@ -18,9 +18,10 @@ _logger = logging.getLogger("chatbot.rag.session_manager")
 
 # In-memory session store used as fallback only in explicit development/test mode
 _MEMORY_SESSIONS: dict[str, dict[str, Any]] = {}
-_MONGO_INDEXED: bool = False
+_MONGO_INDEXED_DBS: set[str] = set()
 _MONGO_COL: Collection[dict[str, Any]] | None = None
 _MONGO_TRIED: bool = False
+_MONGO_TRIED_DB: str | None = None
 
 
 def _get_utc_now_iso() -> str:
@@ -68,11 +69,13 @@ def _enforce_production_persistence_check(exc: Exception | None = None) -> None:
 
 
 def _get_mongo_collection() -> Collection[dict[str, Any]] | None:
-    """Attempts to acquire MongoDB chat_sessions collection, caching status to avoid latency."""
-    global _MONGO_INDEXED, _MONGO_COL, _MONGO_TRIED
-    if _MONGO_TRIED:
+    """Acquires MongoDB chat_sessions collection scoped to active settings.mongodb_db_name."""
+    global _MONGO_COL, _MONGO_TRIED, _MONGO_TRIED_DB
+    target_db = settings.mongodb_db_name
+    if _MONGO_TRIED and (_MONGO_TRIED_DB is None or _MONGO_TRIED_DB == target_db):
         return _MONGO_COL
     _MONGO_TRIED = True
+    _MONGO_TRIED_DB = target_db
     if not settings.mongodb_uri:
         return None
     try:
@@ -80,10 +83,10 @@ def _get_mongo_collection() -> Collection[dict[str, Any]] | None:
 
         db: Database[dict[str, Any]] = _connect_mongo()
         col = db["chat_sessions"]
-        if not _MONGO_INDEXED:
+        if target_db not in _MONGO_INDEXED_DBS:
             col.create_index([("session_id", 1), ("user_id", 1)], unique=True)
             col.create_index([("user_id", 1), ("updated_at", -1)])
-            _MONGO_INDEXED = True
+            _MONGO_INDEXED_DBS.add(target_db)
         _MONGO_COL = col
         return _MONGO_COL
     except Exception as exc:
@@ -98,8 +101,20 @@ def reset_memory_store() -> None:
     _MEMORY_SESSIONS.clear()
 
 
+def _require_tenant_company(company_id: str | None) -> str | None:
+    """Fails closed with 403 when tenant isolation is required but company_id is missing."""
+    clean = company_id.strip() if isinstance(company_id, str) and company_id.strip() else None
+    if getattr(settings, "require_tenant_isolation", False) and not clean:
+        _logger.warning("Session access blocked: verified company_id is required under tenant isolation")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: verified company_id is required for session operations",
+        )
+    return clean
+
+
 class SessionManager:
-    """Manages chat session lifecycle, ownership validation, and message persistence."""
+    """Manages chat session lifecycle, ownership, and tenant isolation."""
 
     def __init__(self, col: Collection[dict[str, Any]] | None = None) -> None:
         """Initializes SessionManager with an optional explicit collection."""
@@ -112,8 +127,14 @@ class SessionManager:
             _enforce_production_persistence_check(RuntimeError("MongoDB collection unavailable"))
         return col
 
-    def get_session(self, session_id: str, user_id: str) -> dict[str, Any] | None:
-        """Retrieves session record, validating that authenticated user matches owner (IDOR defense)."""
+    def get_session(
+        self,
+        session_id: str,
+        user_id: str,
+        company_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Retrieves session record, validating matching user_id and company_id ownership."""
+        req_co = _require_tenant_company(company_id)
         clean_sid = validate_session_id(session_id)
         if not clean_sid:
             return None
@@ -124,7 +145,7 @@ class SessionManager:
                 rec = col.find_one({"session_id": clean_sid})
                 if not rec:
                     return None
-                self._verify_ownership(rec, user_id, clean_sid)
+                self._verify_ownership(rec, user_id, clean_sid, company_id=req_co)
                 return None if is_session_expired(rec) else rec
             except HTTPException:
                 raise
@@ -135,26 +156,47 @@ class SessionManager:
         rec = _MEMORY_SESSIONS.get(clean_sid)
         if not rec:
             return None
-        self._verify_ownership(rec, user_id, clean_sid)
+        self._verify_ownership(rec, user_id, clean_sid, company_id=req_co)
         return None if is_session_expired(rec) else rec
 
-    def _verify_ownership(self, rec: dict[str, Any], user_id: str, session_id: str) -> None:
-        """Verifies session ownership, raising 403 Forbidden on user mismatch."""
+    def _verify_ownership(
+        self,
+        rec: dict[str, Any],
+        user_id: str,
+        session_id: str,
+        company_id: str | None = None,
+    ) -> None:
+        """Verifies session user and tenant company ownership, raising 403 Forbidden on mismatch."""
         if rec.get("user_id") != user_id:
             _logger.warning("IDOR attempt detected: user %r accessed session %r", user_id, session_id)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied: session belongs to another user",
             )
+        rec_co = rec.get("company_id")
+        if rec_co != company_id:
+            _logger.warning("Cross-company session blocked: user=%r sid=%r", user_id, session_id)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: session belongs to another company",
+            )
 
-    def create_session(self, session_id: str | None, user_id: str, role: str) -> dict[str, Any]:
-        """Creates a new session record tied strictly to the authenticated user ID."""
+    def create_session(
+        self,
+        session_id: str | None,
+        user_id: str,
+        role: str,
+        company_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Creates a new session record tied strictly to authenticated user_id and company_id."""
+        req_co = _require_tenant_company(company_id)
         now = _get_utc_now_iso()
         valid_sid = validate_session_id(session_id)
         sid = valid_sid if valid_sid else str(uuid.uuid4())
         doc: dict[str, Any] = {
             "session_id": sid,
             "user_id": user_id,
+            "company_id": req_co,
             "role": role,
             "created_at": now,
             "updated_at": now,
@@ -180,13 +222,14 @@ class SessionManager:
         session_id: str | None,
         user_id: str,
         role: str,
+        company_id: str | None = None,
     ) -> tuple[str, list[dict[str, Any]], str | None]:
-        """Resolves or creates a session, returning (session_id, messages, summary)."""
+        """Resolves or creates a tenant-isolated session, returning (session_id, messages, summary)."""
+        req_co = _require_tenant_company(company_id)
         valid_sid = validate_session_id(session_id)
         if valid_sid:
-            existing = self.get_session(valid_sid, user_id)
+            existing = self.get_session(valid_sid, user_id, company_id=req_co)
             if existing:
-                # Prevent cross-role session history leakage if the user's role changed
                 if existing.get("role") and existing.get("role") != role:
                     _logger.warning(
                         "Cross-role session reuse blocked for user=%r: session role=%r vs current=%r",
@@ -194,18 +237,17 @@ class SessionManager:
                         existing.get("role"),
                         role,
                     )
-                    new_doc = self.create_session(None, user_id, role)
+                    new_doc = self.create_session(None, user_id, role, company_id=req_co)
                     return str(new_doc["session_id"]), [], None
                 return (
                     str(existing["session_id"]),
                     list(existing.get("messages", [])),
                     existing.get("summary"),
                 )
-            # Session was missing or expired; create a new session under a fresh UUID
-            new_doc = self.create_session(None, user_id, role)
+            new_doc = self.create_session(None, user_id, role, company_id=req_co)
             return str(new_doc["session_id"]), [], None
 
-        new_doc = self.create_session(None, user_id, role)
+        new_doc = self.create_session(None, user_id, role, company_id=req_co)
         return str(new_doc["session_id"]), [], None
 
     def save_user_message(
@@ -214,9 +256,11 @@ class SessionManager:
         user_id: str,
         content: str,
         token_count: int | None = None,
+        company_id: str | None = None,
     ) -> str:
         """Appends a validated user message to authenticated session history, returning message_id."""
-        self.get_session(session_id, user_id)
+        req_co = _require_tenant_company(company_id)
+        self.get_session(session_id, user_id, company_id=req_co)
         tokens = token_count if token_count is not None else estimate_tokens(content)
         msg_id = str(uuid.uuid4())
         msg_doc: dict[str, Any] = {
@@ -227,7 +271,7 @@ class SessionManager:
             "token_count": tokens,
             "metadata": {},
         }
-        self._append_message(session_id, user_id, msg_doc)
+        self._append_message(session_id, user_id, msg_doc, company_id=req_co)
         return msg_id
 
     def save_assistant_message(
@@ -239,9 +283,11 @@ class SessionManager:
         token_count: int | None = None,
         metadata: dict[str, Any] | None = None,
         user_message_id: str | None = None,
+        company_id: str | None = None,
     ) -> None:
-        """Appends a verified assistant message strictly after security validation succeeds."""
-        self.get_session(session_id, user_id)
+        """Appends a verified assistant message strictly after ownership and security checks."""
+        req_co = _require_tenant_company(company_id)
+        self.get_session(session_id, user_id, company_id=req_co)
         tokens = token_count if token_count is not None else estimate_tokens(content)
         meta = {"sources": sources or [], **(metadata or {})}
         if user_message_id:
@@ -255,16 +301,22 @@ class SessionManager:
             "token_count": tokens,
             "metadata": meta,
         }
-        self._append_message(session_id, user_id, msg_doc)
+        self._append_message(session_id, user_id, msg_doc, company_id=req_co)
 
-    def _append_message(self, session_id: str, user_id: str, msg_doc: dict[str, Any]) -> None:
-        """Internal helper writing a message turn to storage and bumping updated_at."""
+    def _append_message(
+        self,
+        session_id: str,
+        user_id: str,
+        msg_doc: dict[str, Any],
+        company_id: str | None = None,
+    ) -> None:
+        """Internal helper writing a message turn scoped by user_id and company_id."""
         now = _get_utc_now_iso()
         col = self._col_or_fallback()
         if col is not None:
             try:
                 col.update_one(
-                    {"session_id": session_id, "user_id": user_id},
+                    {"session_id": session_id, "user_id": user_id, "company_id": company_id},
                     {
                         "$push": {"messages": msg_doc},
                         "$set": {"updated_at": now},
@@ -277,19 +329,26 @@ class SessionManager:
                 _logger.warning("MongoDB message append error (%s); updating in-memory", type(exc).__name__)
 
         rec = _MEMORY_SESSIONS.get(session_id)
-        if rec and rec.get("user_id") == user_id:
+        if rec and rec.get("user_id") == user_id and rec.get("company_id") == company_id:
             rec.setdefault("messages", []).append(msg_doc)
             rec["updated_at"] = now
             rec.setdefault("metadata", {})["turn_count"] = len(rec["messages"])
 
-    def update_summary(self, session_id: str, user_id: str, summary: str) -> None:
-        """Updates the conversation summary for a session after ownership verification."""
-        self.get_session(session_id, user_id)
+    def update_summary(
+        self,
+        session_id: str,
+        user_id: str,
+        summary: str,
+        company_id: str | None = None,
+    ) -> None:
+        """Updates the conversation summary for a session after ownership and tenant verification."""
+        req_co = _require_tenant_company(company_id)
+        self.get_session(session_id, user_id, company_id=req_co)
         col = self._col_or_fallback()
         if col is not None:
             try:
                 col.update_one(
-                    {"session_id": session_id, "user_id": user_id},
+                    {"session_id": session_id, "user_id": user_id, "company_id": req_co},
                     {"$set": {"summary": summary, "updated_at": _get_utc_now_iso()}},
                 )
                 return
@@ -297,28 +356,41 @@ class SessionManager:
                 _enforce_production_persistence_check(exc)
 
         rec = _MEMORY_SESSIONS.get(session_id)
-        if rec and rec.get("user_id") == user_id:
+        if rec and rec.get("user_id") == user_id and rec.get("company_id") == req_co:
             rec["summary"] = summary
 
-    def clear_session(self, session_id: str, user_id: str) -> bool:
-        """Permanently deletes a conversation session owned by the authenticated user."""
-        self.get_session(session_id, user_id)
+    def clear_session(
+        self,
+        session_id: str,
+        user_id: str,
+        company_id: str | None = None,
+    ) -> bool:
+        """Permanently deletes a conversation session owned by user_id within company_id."""
+        req_co = _require_tenant_company(company_id)
+        rec = self.get_session(session_id, user_id, company_id=req_co)
+        if rec is None:
+            return False
         col = self._col_or_fallback()
         if col is not None:
             try:
-                res = col.delete_one({"session_id": session_id, "user_id": user_id})
+                res = col.delete_one({"session_id": session_id, "user_id": user_id, "company_id": req_co})
                 return res.deleted_count > 0
             except Exception as exc:
                 _enforce_production_persistence_check(exc)
 
-        if session_id in _MEMORY_SESSIONS and _MEMORY_SESSIONS[session_id].get("user_id") == user_id:
+        if session_id in _MEMORY_SESSIONS and _MEMORY_SESSIONS[session_id].get("user_id") == user_id and _MEMORY_SESSIONS[session_id].get("company_id") == req_co:
             del _MEMORY_SESSIONS[session_id]
             return True
         return False
 
-    def get_entity_context(self, session_id: str, user_id: str) -> dict[str, Any]:
+    def get_entity_context(
+        self,
+        session_id: str,
+        user_id: str,
+        company_id: str | None = None,
+    ) -> dict[str, Any]:
         """Returns structured EntityConversationContext saved in session metadata."""
-        rec = self.get_session(session_id, user_id)
+        rec = self.get_session(session_id, user_id, company_id=company_id)
         if not rec:
             return {}
         ctx = (rec.get("metadata") or {}).get("entity_context")
@@ -329,9 +401,11 @@ class SessionManager:
         session_id: str,
         user_id: str,
         updates: dict[str, Any],
+        company_id: str | None = None,
     ) -> dict[str, Any]:
         """Merges and persists structured entity, filter, analytics, and continuation state."""
-        rec = self.get_session(session_id, user_id)
+        req_co = _require_tenant_company(company_id)
+        rec = self.get_session(session_id, user_id, company_id=req_co)
         if not rec:
             return {}
         merged = dict((rec.get("metadata") or {}).get("entity_context") or {})
@@ -341,14 +415,14 @@ class SessionManager:
         if col is not None:
             try:
                 col.update_one(
-                    {"session_id": session_id, "user_id": user_id},
+                    {"session_id": session_id, "user_id": user_id, "company_id": req_co},
                     {"$set": {"metadata.entity_context": merged, "updated_at": now}},
                 )
                 return merged
             except Exception as exc:
                 _enforce_production_persistence_check(exc)
         mem_rec = _MEMORY_SESSIONS.get(session_id)
-        if mem_rec and mem_rec.get("user_id") == user_id:
+        if mem_rec and mem_rec.get("user_id") == user_id and mem_rec.get("company_id") == req_co:
             mem_rec.setdefault("metadata", {})["entity_context"] = merged
             mem_rec["updated_at"] = now
         return merged
@@ -357,22 +431,28 @@ class SessionManager:
         self,
         user_id: str,
         *,
+        company_id: str | None = None,
         search: str | None = None,
         include_archived: bool = False,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
-        """Lists sessions owned strictly by user_id with optional keyword and archive filtering."""
+        """Lists sessions owned strictly by user_id and company_id with keyword filtering."""
+        req_co = _require_tenant_company(company_id)
         col = self._col_or_fallback()
         q_clean = search.strip().lower() if search else ""
         items: list[dict[str, Any]] = []
+        mem_docs = [
+            v for v in _MEMORY_SESSIONS.values()
+            if v.get("user_id") == user_id and v.get("company_id") == req_co
+        ]
         if col is not None:
             try:
-                docs = list(col.find({"user_id": user_id}).sort("updated_at", -1).limit(200))
+                docs = list(col.find({"user_id": user_id, "company_id": req_co}).sort("updated_at", -1).limit(200))
             except Exception as exc:
                 _enforce_production_persistence_check(exc)
-                docs = [v for v in _MEMORY_SESSIONS.values() if v.get("user_id") == user_id]
+                docs = mem_docs
         else:
-            docs = [v for v in _MEMORY_SESSIONS.values() if v.get("user_id") == user_id]
+            docs = mem_docs
 
         for doc in docs:
             if is_session_expired(doc):
@@ -388,6 +468,7 @@ class SessionManager:
                 "session_id": str(doc["session_id"]),
                 "title": title,
                 "role": str(doc.get("role", "")),
+                "company_id": doc.get("company_id"),
                 "pinned": bool(meta.get("pinned", False)),
                 "archived": bool(meta.get("archived", False)),
                 "turn_count": int(meta.get("turn_count", len(msgs))),
@@ -406,12 +487,14 @@ class SessionManager:
         session_id: str,
         user_id: str,
         *,
+        company_id: str | None = None,
         title: str | None = None,
         pinned: bool | None = None,
         archived: bool | None = None,
     ) -> dict[str, Any]:
-        """Updates session title, pin, or archive flags after ownership check."""
-        self.get_session(session_id, user_id)
+        """Updates session title, pin, or archive flags after ownership and tenant check."""
+        req_co = _require_tenant_company(company_id)
+        self.get_session(session_id, user_id, company_id=req_co)
         patch: dict[str, Any] = {}
         if title is not None:
             patch["metadata.title"] = title.strip()[:120]
@@ -422,9 +505,12 @@ class SessionManager:
         now = _get_utc_now_iso()
         col = self._col_or_fallback()
         if col is not None and patch:
-            col.update_one({"session_id": session_id, "user_id": user_id}, {"$set": {**patch, "updated_at": now}})
+            col.update_one(
+                {"session_id": session_id, "user_id": user_id, "company_id": req_co},
+                {"$set": {**patch, "updated_at": now}},
+            )
         rec = _MEMORY_SESSIONS.get(session_id)
-        if rec and rec.get("user_id") == user_id:
+        if rec and rec.get("user_id") == user_id and rec.get("company_id") == req_co:
             meta = rec.setdefault("metadata", {})
             if title is not None:
                 meta["title"] = title.strip()[:120]
@@ -433,7 +519,7 @@ class SessionManager:
             if archived is not None:
                 meta["archived"] = bool(archived)
             rec["updated_at"] = now
-        return self.get_session(session_id, user_id) or {}
+        return self.get_session(session_id, user_id, company_id=req_co) or {}
 
 
 # Module singleton

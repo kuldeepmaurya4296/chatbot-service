@@ -74,8 +74,26 @@ def _entity_edge_prefix(collection: str, entity_type: str | None) -> tuple[str, 
     return None
 
 
-def _reconstruct_raw_ids(docs: list[dict[str, Any]], db: Database[dict[str, Any]], col: str) -> list[dict[str, Any]]:
-    """Rehydrates lightweight BSON records by string _id so ObjectId joins match cleanly in MongoDB."""
+def _reconstruct_raw_ids(
+    docs: list[dict[str, Any]],
+    db: Database[dict[str, Any]],
+    col: str,
+    *,
+    role: str = "employee",
+    client_id: str | None = None,
+    company_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Rehydrates lightweight BSON records strictly under RBAC and tenant isolation filters."""
+    from app.rag.entity_pagination import _CLIENT_SELF_COLLECTIONS, build_tenant_mongo_filter  # noqa: PLC0415
+    from app.rag.mongo_catalog import APPROVED_COLLECTIONS  # noqa: PLC0415
+
+    spec = APPROVED_COLLECTIONS.get(col)
+    allowed_levels = ROLE_ACCESS.get(role.lower(), [])
+    if spec is None:
+        return []
+    if spec.access_level not in allowed_levels and not (role.lower() == "client" and col in _CLIENT_SELF_COLLECTIONS):
+        return []
+
     raw_ids: list[Any] = []
     for d in docs:
         did = d.get("_id")
@@ -89,8 +107,17 @@ def _reconstruct_raw_ids(docs: list[dict[str, Any]], db: Database[dict[str, Any]
             raw_ids.append(did)
     if not raw_ids:
         return []
+    filt = build_tenant_mongo_filter(
+        {"_id": {"$in": raw_ids[:200]}},
+        role=role,
+        client_id=client_id,
+        company_id=company_id,
+        collection_name=col,
+    )
+    if filt is None:
+        return []
     try:
-        return list(db[col].find({"_id": {"$in": raw_ids[:200]}}))
+        return list(db[col].find(filt))
     except Exception:
         return []
 
@@ -191,7 +218,9 @@ def _traverse_single_edge(
     )
     mapping_label = f"{edge.source}.{edge.source_field} -> {edge.target}.{edge.target_field}"
     if accessible and recs and hop < min(max_depth, MAX_TRAVERSAL_DEPTH):
-        raw_children = _reconstruct_raw_ids(recs, db, edge.target)
+        raw_children = _reconstruct_raw_ids(
+            recs, db, edge.target, role=role, client_id=client_id, company_id=company_id
+        )
         new_children = [
             d for d in raw_children
             if (edge.target, str(d.get("_id", ""))) not in visited_nodes

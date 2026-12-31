@@ -596,12 +596,147 @@ test("Entity Explorer Service: buildEntityEndpointUrl builds clean query paramet
     relation_name: undefined,
   });
   assert.equal(exportUrl, "http://127.0.0.1:8000/entities/export?identifier=101&fmt=csv");
+
+  const xlsxUrl = buildEntityEndpointUrl("http://127.0.0.1:8000", "/export", {
+    identifier: "101",
+    fmt: "xlsx",
+  });
+  assert.equal(xlsxUrl, "http://127.0.0.1:8000/entities/export?identifier=101&fmt=xlsx");
+
+  const contEvt = parseSSELine('data: {"done":true,"sources":["mongo:invoices"],"continuation_available":true,"truncated":true}');
+  assert.equal(contEvt?.continuation_available, true);
+  assert.equal(contEvt?.truncated, true);
 });
 
+test("Theme Service: resolveInitialTheme, toggleTheme, and applyTheme handle preferences and DOM safely", async () => {
+  const { parseThemeMode, resolveInitialTheme, toggleTheme, applyTheme, THEME_STORAGE_KEY } =
+    await import("../src/services/theme.ts");
 
+  assert.equal(THEME_STORAGE_KEY, "fkh_theme");
+  assert.equal(parseThemeMode("dark"), "dark");
+  assert.equal(parseThemeMode("light"), "light");
+  assert.equal(parseThemeMode("invalid"), null);
+  assert.equal(parseThemeMode(null), null);
 
+  // Explicit stored value overrides OS preference
+  assert.equal(resolveInitialTheme("dark", false), "dark");
+  assert.equal(resolveInitialTheme("light", true), "light");
 
+  // Falls back to OS preference when storage is empty/invalid
+  assert.equal(resolveInitialTheme(null, true), "dark");
+  assert.equal(resolveInitialTheme(null, false), "light");
+  assert.equal(resolveInitialTheme("unexpected", true), "dark");
 
+  // Toggling flips cleanly between light and dark
+  assert.equal(toggleTheme("light"), "dark");
+  assert.equal(toggleTheme("dark"), "light");
+
+  // applyTheme sets data-theme, colorScheme, and persists when requested
+  const attrs: Record<string, string> = {};
+  const mockRoot = {
+    style: {} as { colorScheme?: string },
+    setAttribute: (k: string, v: string) => {
+      attrs[k] = v;
+    },
+  };
+  const saved: Record<string, string> = {};
+  const mockStorage = {
+    setItem: (k: string, v: string) => {
+      saved[k] = v;
+    },
+  };
+
+  applyTheme("dark", mockRoot, mockStorage, false);
+  assert.equal(attrs["data-theme"], "dark");
+  assert.equal(mockRoot.style.colorScheme, "dark");
+  assert.equal(saved[THEME_STORAGE_KEY], undefined);
+
+  applyTheme("light", mockRoot, mockStorage, true);
+  assert.equal(attrs["data-theme"], "light");
+  assert.equal(mockRoot.style.colorScheme, "light");
+  assert.equal(saved[THEME_STORAGE_KEY], "light");
+
+  // Gracefully handles null DOM and throwing storage in Node/sandbox environments
+  assert.doesNotThrow(() =>
+    applyTheme("dark", null, {
+      setItem: () => {
+        throw new Error("QuotaExceeded");
+      },
+    })
+  );
+});
+
+test("Session Recovery & Tenant Compatibility: detects identity mismatches and safe 403 retry triggers", async () => {
+  const { isSessionIdentityCompatible } = await import("../src/services/sessionStore.ts");
+  const { shouldRetryDetachedSession } = await import("../src/services/chatService.ts");
+
+  assert.equal(isSessionIdentityCompatible({ backendSessionId: "s1", userId: "u1", companyId: null }, { sub: "u1" }), true);
+  assert.equal(
+    isSessionIdentityCompatible({ backendSessionId: "s1", userId: "u1", companyId: null }, { sub: "u1", company_id: "comp-A" }),
+    false
+  );
+  assert.equal(
+    isSessionIdentityCompatible({ backendSessionId: "s1", userId: "u1", companyId: "comp-A" }, { sub: "u2", company_id: "comp-A" }),
+    false
+  );
+  assert.equal(isSessionIdentityCompatible({ backendSessionId: "s1" }, { sub: "u1", company_id: "comp-A" }), true);
+
+  assert.equal(shouldRetryDetachedSession(403, "s1", "Access denied: session belongs to another company", false), true);
+  assert.equal(shouldRetryDetachedSession(403, "s1", "Access denied: session belongs to another user", false), true);
+  assert.equal(shouldRetryDetachedSession(404, "s1", "Session not found", false), true);
+  assert.equal(shouldRetryDetachedSession(403, "s1", "Forbidden: verified company_id claim required", false), false);
+  assert.equal(shouldRetryDetachedSession(403, "s1", "Access denied: session belongs to another company", true), false);
+  assert.equal(shouldRetryDetachedSession(403, undefined, "Access denied: session belongs to another company", false), false);
+  assert.equal(shouldRetryDetachedSession(401, "s1", "Unauthorized", false), false);
+});
+
+test("Dev Auth Storage Gate: persists valid non-expired tokens only in dev mode and scrubs storage in prod", async () => {
+  const {
+    DEV_ACTIVE_ROLE_STORAGE_KEY,
+    DEV_TOKENS_STORAGE_KEY,
+    loadDevAuthState,
+    saveDevAuthState,
+  } = await import("../src/services/securityGate.ts");
+
+  const makeJwt = (payload: Record<string, unknown>) =>
+    `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.sig`;
+
+  const nowMs = 1_700_000_000_000;
+  const validTok = makeJwt({ sub: "atul_bangre", role: "super-admin", exp: Math.floor(nowMs / 1000) + 3600 });
+  const expiredTok = makeJwt({ sub: "hr_user", role: "hr", exp: Math.floor(nowMs / 1000) - 60 });
+
+  const backing = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      backing.set(k, v);
+    },
+    removeItem: (k: string) => {
+      backing.delete(k);
+    },
+  };
+
+  const roles = ["super-admin", "hr"] as const;
+  saveDevAuthState(true, { "super-admin": validTok, hr: expiredTok }, "super-admin", mockStorage);
+  assert.ok(backing.has(DEV_TOKENS_STORAGE_KEY));
+
+  const restored = loadDevAuthState(true, roles, mockStorage, nowMs);
+  assert.equal(restored.activeRole, "super-admin");
+  assert.equal(restored.tokens["super-admin"], validTok);
+  assert.equal(restored.tokens.hr, "");
+
+  // Production gate refuses reads and clears any leftover dev keys
+  const prodLoaded = loadDevAuthState(false, roles, mockStorage, nowMs);
+  assert.equal(prodLoaded.activeRole, "none");
+  assert.equal(prodLoaded.tokens["super-admin"], "");
+  assert.equal(backing.has(DEV_TOKENS_STORAGE_KEY), false);
+  assert.equal(backing.has(DEV_ACTIVE_ROLE_STORAGE_KEY), false);
+
+  const { parseDevTokenBundle } = await import("../src/services/securityGate.ts");
+  const bundle = parseDevTokenBundle(JSON.stringify({ "super-admin": validTok, hr: validTok, unknown: "bad" }), roles);
+  assert.deepEqual(bundle, { "super-admin": validTok, hr: validTok });
+  assert.equal(parseDevTokenBundle("eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiaHIifQ.sig", roles), null);
+});
 
 
 

@@ -25,6 +25,7 @@ export interface UIMessage {
   error?: string;
   feedback?: "up" | "down";
   timestamp?: string;
+  continuationAvailable?: boolean;
 }
 
 export interface ChatWidgetProps {
@@ -42,6 +43,7 @@ export interface ChatWidgetProps {
   onSessionChange?: (session: {
     id: string;
     backendSessionId?: string;
+    resetBackendSession?: boolean;
     messages: UIMessage[];
     title?: string;
   }) => void;
@@ -62,4 +64,6 @@ export interface SSETokenEvent {
   code?: string;
   message?: string;
   request_id?: string;
+  truncated?: boolean;
+  continuation_available?: boolean;
 }

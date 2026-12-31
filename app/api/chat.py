@@ -144,8 +144,19 @@ def _run_langgraph_chat(
     request_id: str,
 ) -> StreamingResponse:
     """Resolves session or stateless temporary mode, budgets history, and streams response."""
+    from app.middleware.metrics import metrics_registry  # noqa: PLC0415
     from app.rag.history_budget import budget_conversation_history  # noqa: PLC0415
     from app.rag.session_manager import session_manager  # noqa: PLC0415
+
+    metrics_registry.inc("chatbot_chat_requests_total", {"role": current_user.role, "temporary": str(chat_req.temporary).lower()})
+
+    if getattr(settings, "require_tenant_isolation", False) and not (
+        current_user.company_id and current_user.company_id.strip()
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: verified company_id claim is required under strict tenant isolation.",
+        )
 
     if chat_req.temporary:
         sid = ""
@@ -154,7 +165,10 @@ def _run_langgraph_chat(
         raw_history = [m.model_dump() for m in chat_req.history]
     else:
         sid, server_msgs, summary = session_manager.get_or_create_session(
-            chat_req.session_id, current_user.user_id, current_user.role
+            chat_req.session_id,
+            current_user.user_id,
+            current_user.role,
+            company_id=current_user.company_id,
         )
         if chat_req.session_id:
             raw_history = [{"role": m["role"], "content": m["content"]} for m in server_msgs]
@@ -165,8 +179,17 @@ def _run_langgraph_chat(
 
     budgeted_history, calc_summary = budget_conversation_history(raw_history)
     if not chat_req.temporary:
-        user_msg_id = session_manager.save_user_message(sid, current_user.user_id, chat_req.message)
-        entity_ctx = session_manager.get_entity_context(sid, current_user.user_id)
+        user_msg_id = session_manager.save_user_message(
+            sid,
+            current_user.user_id,
+            chat_req.message,
+            company_id=current_user.company_id,
+        )
+        entity_ctx = session_manager.get_entity_context(
+            sid,
+            current_user.user_id,
+            company_id=current_user.company_id,
+        )
     else:
         entity_ctx = {}
 

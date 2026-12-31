@@ -113,7 +113,7 @@ SENSITIVE_EXCLUDED_COLLECTIONS: frozenset[str] = frozenset({
 # ── Operational, Telemetry, and Binary Storage Collections ───────────────────
 SYSTEM_EXCLUDED_COLLECTIONS: frozenset[str] = frozenset({
     "cronstates", "ratelimits", "proofUploads.chunks", "proofUploads.files",
-    "files", "chatmessages", "chatrooms", "chat_sessions", "activitylogs",
+    "files", "chatmessages", "chatrooms", "chat_sessions", "export_jobs", "activitylogs",
     "activitylogs_archive", "emaillogs", "emailsuppressions", "analytics",
     "notifications",
     "gst_reconcile_snapshots", "placementsnapshots", "placementsnapshotrows",

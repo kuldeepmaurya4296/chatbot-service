@@ -4,49 +4,50 @@
  */
 import React, { useState, useEffect, useCallback } from "react";
 import { WorkspaceShell, RoleType, PersonaInfo, HealthTelemetry } from "../components/workspace/WorkspaceShell";
-import { resolveDevAuthEnabled } from "../services/securityGate";
+import {
+  clearDevAuthState,
+  decodeJwtClaims,
+  loadDevAuthState,
+  parseDevTokenBundle,
+  resolveDevAuthEnabled,
+  saveDevAuthState,
+} from "../services/securityGate";
 import "../styles/widget.css";
 import "../styles/workspace.css";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
+const DEV_ROLES: readonly RoleType[] = [
+  "super-admin",
+  "founder",
+  "hr",
+  "operations",
+  "it",
+  "finance",
+  "employee",
+];
+
 interface DecodedToken {
   role?: string;
   sub?: string;
   exp?: number;
+  company_id?: string | null;
+  client_id?: string | null;
 }
 
 const parseJwt = (rawToken: string): DecodedToken | null => {
-  try {
-    const parts = rawToken.trim().split(".");
-    if (parts.length === 3) {
-      const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-      const jsonPayload = decodeURIComponent(
-        atob(base64)
-          .split("")
-          .map((c) => "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2))
-          .join("")
-      );
-      return JSON.parse(jsonPayload) as DecodedToken;
-    }
-  } catch {
-    return null;
-  }
-  return null;
+  return decodeJwtClaims(rawToken) as DecodedToken | null;
 };
 
 export const DemoApp: React.FC = () => {
+  const enableDevAuth = resolveDevAuthEnabled(
+    Boolean(import.meta.env.DEV),
+    import.meta.env.VITE_ENABLE_DEV_AUTH
+  );
   const [pastedInput, setPastedInput] = useState("");
-  const [tokens, setTokens] = useState<Record<RoleType, string>>({
-    "super-admin": "",
-    founder: "",
-    hr: "",
-    operations: "",
-    it: "",
-    finance: "",
-    employee: "",
-  });
-  const [activeRole, setActiveRole] = useState<RoleType | "none">("none");
+  const [initialDevAuth] = useState(() => loadDevAuthState<RoleType>(enableDevAuth, DEV_ROLES));
+  const [tokens, setTokens] = useState<Record<RoleType, string>>(() => initialDevAuth.tokens);
+  const [activeRole, setActiveRole] = useState<RoleType | "none">(() => initialDevAuth.activeRole);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const [lastSyncTime, setLastSyncTime] = useState<string | null>(null);
@@ -67,6 +68,7 @@ export const DemoApp: React.FC = () => {
         orchestrator: data?.orchestrator,
         llm_provider: data?.llm_provider,
         version: data?.version,
+        require_tenant_isolation: Boolean(data?.require_tenant_isolation),
         checkedAt: new Date().toISOString(),
       });
     } catch {
@@ -78,7 +80,10 @@ export const DemoApp: React.FC = () => {
     void refreshHealth();
   }, [refreshHealth]);
 
-  const detected = pastedInput.trim() ? parseJwt(pastedInput.trim()) : null;
+  const detectedBundle = pastedInput.trim()
+    ? parseDevTokenBundle<RoleType>(pastedInput, DEV_ROLES)
+    : null;
+  const detected = !detectedBundle && pastedInput.trim() ? parseJwt(pastedInput.trim()) : null;
   const activeTokenClaims =
     activeRole !== "none" && tokens[activeRole] ? parseJwt(tokens[activeRole]) : null;
 
@@ -93,9 +98,11 @@ export const DemoApp: React.FC = () => {
   const handleAssignRole = (role: RoleType) => {
     const trimmed = pastedInput.trim();
     if (trimmed) {
-      setTokens((prev) => ({ ...prev, [role]: trimmed }));
+      const nextTokens = { ...tokens, [role]: trimmed };
+      setTokens(nextTokens);
       setActiveRole(role);
       setPastedInput("");
+      saveDevAuthState(enableDevAuth, nextTokens, role);
     }
   };
 
@@ -139,8 +146,29 @@ export const DemoApp: React.FC = () => {
     }
   };
 
+  const handleAssignBundle = () => {
+    if (!detectedBundle) return;
+    const nextTokens = { ...tokens, ...detectedBundle };
+    const preferredRole: RoleType | "none" =
+      detectedBundle["super-admin"]
+        ? "super-admin"
+        : ((Object.keys(detectedBundle)[0] as RoleType | undefined) ?? activeRole);
+    setTokens(nextTokens);
+    if (preferredRole !== "none") {
+      setActiveRole(preferredRole);
+    }
+    setPastedInput("");
+    saveDevAuthState(enableDevAuth, nextTokens, preferredRole);
+  };
+
+  const handleSelectRole = (role: RoleType) => {
+    setActiveRole(role);
+    saveDevAuthState(enableDevAuth, tokens, role);
+  };
+
   const handleSignOut = () => {
     setActiveRole("none");
+    clearDevAuthState();
   };
 
   const roleLabels: Record<RoleType, PersonaInfo> = {
@@ -195,11 +223,6 @@ export const DemoApp: React.FC = () => {
     },
   };
 
-  const enableDevAuth = resolveDevAuthEnabled(
-    Boolean(import.meta.env.DEV),
-    import.meta.env.VITE_ENABLE_DEV_AUTH
-  );
-
   return (
     <WorkspaceShell
       apiUrl={API_URL}
@@ -211,7 +234,9 @@ export const DemoApp: React.FC = () => {
       setPastedInput={setPastedInput}
       onAssignRole={handleAssignRole}
       onAutoAssign={handleAutoAssign}
-      onSelectRole={(role) => setActiveRole(role)}
+      detectedBundle={detectedBundle}
+      onAssignBundle={handleAssignBundle}
+      onSelectRole={handleSelectRole}
       onSignOut={handleSignOut}
       detectedRole={detected}
       activeTokenClaims={activeTokenClaims}

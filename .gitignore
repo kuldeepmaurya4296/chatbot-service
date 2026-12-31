@@ -25,9 +25,14 @@ ENV/
 
 # Secrets — NEVER commit
 .env
+.env.staging
 
-# Vector store data (regenerate with ingest.py)
+# Vector store & staging scratch data (never commit local/staging data)
 chroma_db/
+chroma_db_staging/
+data/staging_backups/
+data/exports_staging/
+data/staging_sync*
 
 # IDE
 .vscode/

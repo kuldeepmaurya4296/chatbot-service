@@ -150,6 +150,7 @@ def _get_read_db() -> Database[dict[str, Any]] | None:
                 serverSelectionTimeoutMS=2500,
                 connectTimeoutMS=2500,
                 read_preference=ReadPreference.SECONDARY_PREFERRED,
+                datetime_conversion="DATETIME_AUTO",
             )
         return _CLIENT_CACHE[settings.mongodb_db_name]
     except Exception as exc:
@@ -256,8 +257,9 @@ def _get_entity_catalog(
     db: Database[dict[str, Any]],
     company_id: str | None = None,
 ) -> _EntityCatalog | None:
-    """Returns tenant-scoped cached entity index, refreshing cleanly when TTL expires."""
-    cache_key = company_id or "__all__"
+    """Returns database- and tenant-scoped cached entity index, refreshing cleanly when TTL expires."""
+    db_scope = str(getattr(db, "name", "") or settings.mongodb_db_name)
+    cache_key = f"{db_scope}:{company_id or '__all__'}"
     now = time.monotonic()
     cached = _CATALOG_CACHE.get(cache_key)
     if cached is not None and (now - cached.built_at) < _CATALOG_TTL_SECONDS:

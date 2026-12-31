@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.rag.mongo_serializer import extract_record_identifier, normalize_bson_value
+from app.rag.tenant_migration import GLOBAL_TENANT_SCOPE, TenantLookupIndex, resolve_record_tenant
 
 _TARGET_MAX_WORDS: int = 180
 
@@ -24,8 +25,17 @@ def compute_content_hash(text: str) -> str:
     return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()[:16]
 
 
-def _extract_tenant_ids(doc: dict[str, Any], collection_name: str) -> tuple[str | None, str | None]:
+def _extract_tenant_ids(
+    doc: dict[str, Any],
+    collection_name: str,
+    tenant_index: TenantLookupIndex | None = None,
+) -> tuple[str | None, str | None]:
     """Extracts canonical client_id and company_id/workspaceId strings from a MongoDB record."""
+    if tenant_index is not None:
+        res = resolve_record_tenant(doc, collection_name, index=tenant_index)
+        co = GLOBAL_TENANT_SCOPE if res.status == "global_shared" else res.company_id
+        return res.client_id, co
+
     raw_client = doc.get("clientId") or doc.get("client_id") or doc.get("convertedClientId")
     if raw_client is None and isinstance(doc.get("client"), dict):
         raw_client = doc["client"].get("id") or doc["client"].get("_id")
@@ -38,6 +48,10 @@ def _extract_tenant_ids(doc: dict[str, Any], collection_name: str) -> tuple[str 
 
     cid = str(normalize_bson_value(raw_client)).strip() if raw_client not in (None, "") else None
     coid = str(normalize_bson_value(raw_company)).strip() if raw_company not in (None, "") else None
+    if not coid:
+        res_fallback = resolve_record_tenant(doc, collection_name, index=None)
+        if res_fallback.status == "global_shared":
+            coid = GLOBAL_TENANT_SCOPE
     return (cid or None), (coid or None)
 
 
@@ -47,6 +61,7 @@ def _build_base_metadata(
     department: str,
     access_level: str,
     record_id: str,
+    tenant_index: TenantLookupIndex | None = None,
 ) -> dict[str, str | int]:
     """Assembles base metadata dictionary from source document timestamps, tenant IDs, and identifiers."""
     meta: dict[str, str | int] = {
@@ -57,7 +72,7 @@ def _build_base_metadata(
         "department": department,
         "access_level": access_level,
     }
-    client_id, company_id = _extract_tenant_ids(doc, collection_name)
+    client_id, company_id = _extract_tenant_ids(doc, collection_name, tenant_index=tenant_index)
     if client_id:
         meta["client_id"] = client_id
     if company_id:
@@ -103,11 +118,12 @@ def chunk_record(
     department: str,
     access_level: str,
     max_words: int = _TARGET_MAX_WORDS,
+    tenant_index: TenantLookupIndex | None = None,
 ) -> list[MongoChunk]:
     """Splits a serialized MongoDB document into atomic or header-propagated record chunks."""
     record_id = extract_record_identifier(doc)
     words = serialized_text.split()
-    base_meta = _build_base_metadata(doc, collection_name, department, access_level, record_id)
+    base_meta = _build_base_metadata(doc, collection_name, department, access_level, record_id, tenant_index=tenant_index)
 
     # Small records remain atomic in a single chunk
     if len(words) <= max_words:

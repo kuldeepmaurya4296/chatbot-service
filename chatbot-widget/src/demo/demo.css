@@ -209,3 +209,43 @@ body {
   gap: 10px;
   font-size: 13.5px;
 }
+
+
+/* Dark Mode support for Demo Host Harness */
+:root[data-theme="dark"] body {
+  background-color: #0b0f17;
+  color: #f1f5f9;
+}
+
+:root[data-theme="dark"] .demo-card {
+  background: #111827;
+  border-color: #263143;
+}
+
+:root[data-theme="dark"] .demo-header h1,
+:root[data-theme="dark"] .demo-card h2 {
+  color: #f8fafc;
+}
+
+:root[data-theme="dark"] .demo-subtitle,
+:root[data-theme="dark"] .demo-desc {
+  color: #94a3b8;
+}
+
+:root[data-theme="dark"] .demo-desc code,
+:root[data-theme="dark"] .demo-info-list code {
+  background-color: #182235;
+  color: #93c5fd;
+}
+
+:root[data-theme="dark"] .demo-token-input {
+  background-color: #0b0f17;
+  border-color: #334155;
+  color: #f1f5f9;
+}
+
+:root[data-theme="dark"] .demo-detected-banner {
+  background-color: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.35);
+  color: #6ee7b7;
+}

@@ -5,6 +5,7 @@ import datetime
 from typing import Any
 
 from bson import Decimal128, ObjectId
+from bson.datetime_ms import DatetimeMS
 
 _SENSITIVE_FIELD_NAMES: frozenset[str] = frozenset({
     "password", "passwordhash", "hash", "salt", "secret", "apikey",
@@ -27,6 +28,11 @@ def normalize_bson_value(val: object) -> object:
         return str(val)
     if isinstance(val, (datetime.datetime, datetime.date)):
         return val.isoformat()
+    if isinstance(val, DatetimeMS):
+        try:
+            return val.as_datetime().isoformat()
+        except Exception:
+            return str(val)
     if isinstance(val, Decimal128):
         return float(val.to_decimal())
     if isinstance(val, bytes):

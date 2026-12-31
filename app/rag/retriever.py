@@ -16,6 +16,7 @@ import chromadb
 
 from app.config import settings
 from app.rag.embedder import get_embedding_function
+from app.rag.tenant_migration import GLOBAL_TENANT_SCOPE
 
 if TYPE_CHECKING:
     from app.rag.bm25 import BM25Index
@@ -90,7 +91,7 @@ def _build_where_clause(
         )
 
     if company_id:
-        return {"$and": [base_where, {"company_id": company_id}]}
+        return {"$and": [base_where, {"company_id": {"$in": [company_id, GLOBAL_TENANT_SCOPE]}}]}
     return base_where
 
 
@@ -685,7 +686,7 @@ def retrieve(
     from app.rag.query_planner import plan_natural_language_query  # noqa: PLC0415
 
     plan = plan_natural_language_query(original_query or query)
-    if plan.intent in ("FILTERED_LIST", "FINANCIAL_ANALYTICS", "KPI_ANALYTICS", "CROSS_MODULE_ANALYTICS", "CLARIFICATION_REQUIRED"):
+    if plan.intent in ("FILTERED_LIST", "FINANCIAL_ANALYTICS", "KPI_ANALYTICS", "CROSS_MODULE_ANALYTICS", "HISTORICAL_TREND", "CLARIFICATION_REQUIRED"):
         planned_chunks = run_planned_query_for_chat(
             original_query or query,
             role=role,

@@ -1,14 +1,33 @@
 """Loads all application settings from environment variables / .env file."""
+import os
+from pathlib import Path
+
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_PROTECTED_PROD_DBS: frozenset[str] = frozenset({
+    "fakhri2_0",
+    "fakhri2.0",
+    "fakhri",
+    "prod",
+    "production",
+    "fakhri-original-backup",
+})
+
+
+def _resolve_env_files() -> str | tuple[str, ...]:
+    """Resolves env file chain supporting non-destructive CHATBOT_ENV_FILE staging overlays."""
+    extra = os.environ.get("CHATBOT_ENV_FILE", "").strip()
+    if extra and extra != ".env":
+        return (".env", extra)
+    return ".env"
 
 
 class Settings(BaseSettings):
     """Single source of truth for every config value — all from env, never hardcoded."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=_resolve_env_files(),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -93,6 +112,15 @@ class Settings(BaseSettings):
 
     # ── App ───────────────────────────────────────────────────────────────────
     app_env: str = "development"
+    sync_checkpoint_path: str = Field(
+        default="", validation_alias=AliasChoices("SYNC_CHECKPOINT_PATH", "sync_checkpoint_path")
+    )
+    sync_lock_path: str = Field(
+        default="", validation_alias=AliasChoices("SYNC_LOCK_PATH", "sync_lock_path")
+    )
+    export_storage_dir: str = Field(
+        default="", validation_alias=AliasChoices("EXPORT_STORAGE_DIR", "export_storage_dir")
+    )
     log_level: str = "INFO"
     mock_token_delay_ms: int = Field(
         default=10,
@@ -247,6 +275,37 @@ class Settings(BaseSettings):
                 f"Invalid HEURISTIC_VARIANT={v!r}. Must be 'a', 'b', 'c', 'd', 'e', or 'f'."
             )
         return val
+
+
+def validate_staging_isolation_environment(active: Settings | None = None) -> None:
+    """Blocks staging runtime or scripts from pointing at production MongoDB, ChromaDB, or checkpoints."""
+    cfg = active or settings
+    if cfg.app_env.strip().lower() != "staging":
+        return
+    db_name = cfg.mongodb_db_name.strip().lower()
+    if not db_name or db_name in _PROTECTED_PROD_DBS:
+        raise PermissionError(
+            f"Staging isolation violation: MONGODB_DB_NAME={cfg.mongodb_db_name!r} targets protected DB."
+        )
+    if Path(cfg.chroma_persist_dir).resolve() == Path("./chroma_db").resolve():
+        raise PermissionError(
+            "Staging isolation violation: CHROMA_PERSIST_DIR cannot resolve to production ./chroma_db."
+        )
+    ckpt_raw = os.environ.get("SYNC_CHECKPOINT_PATH", "").strip() or cfg.sync_checkpoint_path.strip()
+    if not ckpt_raw or Path(ckpt_raw).resolve() == Path("data/sync_checkpoints.json").resolve():
+        raise PermissionError(
+            "Staging isolation violation: SYNC_CHECKPOINT_PATH must point outside data/sync_checkpoints.json."
+        )
+
+
+def reload_settings(env_file: str | None = None) -> Settings:
+    """Reloads Settings with optional staging env overlay and returns updated singleton."""
+    global settings  # noqa: PLW0603
+    files: str | tuple[str, ...] = (".env", env_file) if (env_file and env_file != ".env") else _resolve_env_files()
+    fresh = Settings(_env_file=files)  # type: ignore[call-arg]
+    for field_name in Settings.model_fields:
+        setattr(settings, field_name, getattr(fresh, field_name))
+    return settings
 
 
 # Module-level singleton — import this everywhere instead of re-instantiating.

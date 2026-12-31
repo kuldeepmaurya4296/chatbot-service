@@ -137,6 +137,14 @@ def compute_revenue_vs_target_bi(
     department: str | None = None,
 ) -> AnalyticsResult:
     """Compares actual paid invoice revenue against revenue KPI targets without Cartesian joins."""
+    if getattr(settings, "require_tenant_isolation", False) and not company_id:
+        return AnalyticsResult(
+            metric_family="cross_module_revenue_vs_target",
+            authorized=False,
+            source_collections=["invoices", "kpitargets", "kpidefinitions"],
+            warnings=["Missing required company_id claim for BI revenue vs target analysis."],
+            completeness_status="denied",
+        )
     if not _can_read("invoices", role) or not _can_read("kpitargets", role) or not _can_read("kpidefinitions", role):
         return AnalyticsResult(
             metric_family="cross_module_revenue_vs_target",
@@ -268,7 +276,10 @@ def _execute_filtered_list(
     if prio := plan.filters.get("priority"):
         base_q["priority"] = {"$regex": f"^{re.escape(str(prio))}$", "$options": "i"}
     if st := plan.filters.get("status"):
-        if str(st).lower() != "overdue":
+        st_l = str(st).strip().lower()
+        if st_l == "in progress":
+            base_q["status"] = {"$regex": r"^(?:in[\s_-]+progress)$", "$options": "i"}
+        elif st_l != "overdue":
             base_q["status"] = {"$regex": f"^{re.escape(str(st))}$", "$options": "i"}
     if mkt := plan.filters.get("marketplace"):
         base_q["marketplace"] = {"$regex": re.escape(str(mkt)), "$options": "i"}
@@ -276,6 +287,15 @@ def _execute_filtered_list(
         base_q["plan"] = {"$regex": re.escape(str(pl)), "$options": "i"}
 
     docs, _ = _fetch_scoped(db, col, base_q, role, client_id, company_id, limit=2000)
+    if str(plan.filters.get("status") or "").strip().lower() == "overdue":
+        ref_now = datetime.now(timezone.utc)
+        docs = [
+            d
+            for d in docs
+            if (due := _as_utc_dt(d.get("dueDate")))
+            and due < ref_now
+            and str(d.get("status") or "").lower() not in ("completed", "cancelled")
+        ]
     if fp is not None:
         dt_field = "date" if col == "invoices" else ("updatedAt" if str(plan.filters.get("status") or "").lower() == "completed" else "createdAt")
         docs = [d for d in docs if (dt := _as_utc_dt(d.get(dt_field)) or _as_utc_dt(d.get("createdAt"))) and fp.start_utc <= dt <= fp.end_utc]
@@ -284,9 +304,24 @@ def _execute_filtered_list(
     shown = docs[: min(plan.limit, 50)]
     lines = [
         f"# Filtered Query Results ({col})",
-        f"- **Filters Applied**: {plan.filters} | Date Window: {fp.label if fp else 'All Time'}",
+        f"- **Filters Applied**: {plan.filters} | Date Window: {fp.label if fp else 'All Time'} | Group By: {plan.group_by or ['none']}",
         f"- **Total Matching Records**: {total} | Showing: 1–{len(shown)}",
     ]
+    if "assignee" in plan.group_by or "employee" in plan.group_by:
+        user_names: dict[str, str] = {}
+        if _can_read("users", role):
+            u_rows, _ = _fetch_scoped(db, "users", {}, role, client_id, company_id, limit=2000)
+            user_names = {str(u.get("_id")): str(u.get("name") or u.get("email") or u.get("_id")) for u in u_rows}
+        grouped: dict[str, list[str]] = {}
+        for d in docs:
+            asg = d.get("assignee") if isinstance(d.get("assignee"), dict) else {}
+            aid = str(asg.get("id") or "")
+            label_name = str(asg.get("name") or user_names.get(aid) or d.get("owner") or "Unassigned").strip()
+            rec_key = str(d.get("taskId") or d.get("title") or d.get("_id"))
+            grouped.setdefault(label_name, []).append(rec_key)
+        lines.append("### Grouped by Assignee / Employee")
+        for emp_name, rec_keys in sorted(grouped.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+            lines.append(f"- **{emp_name}**: {len(rec_keys)} task(s) ({', '.join(rec_keys[:10])})")
     for d in shown:
         clean = _sanitize_record(d)
         label = clean.get("taskId") or clean.get("invoiceNumber") or clean.get("leadCode") or clean.get("name") or clean.get("_id")
@@ -330,6 +365,12 @@ def run_planned_query_for_chat(
             return format_analytics_chunks(res, role)
         if plan.intent == "KPI_ANALYTICS":
             res = compute_kpi_analytics(active_db, role=role, client_id=client_id, company_id=company_id, department=plan.filters.get("department"), employee=plan.filters.get("assignee"), scope_type=plan.filters.get("scope_type"), **pk)
+            return format_analytics_chunks(res, role)
+        if plan.intent == "HISTORICAL_TREND":
+            from app.rag.historical_analytics import compute_historical_trend  # noqa: PLC0415
+
+            dom = "revenue" if "invoices" in plan.entities else "kpi"
+            res = compute_historical_trend(active_db, role=role, metric_domain=dom, client_id=client_id, company_id=company_id, **pk)
             return format_analytics_chunks(res, role)
         if plan.intent == "CROSS_MODULE_ANALYTICS":
             flow = str(plan.filters.get("bi_flow") or "")

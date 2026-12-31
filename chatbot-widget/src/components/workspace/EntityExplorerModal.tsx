@@ -49,7 +49,7 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
   const [expandedRel, setExpandedRel] = useState<string | null>(null);
   const [relFilterMap, setRelFilterMap] = useState<Record<string, string>>({});
   const [relLoadingMap, setRelLoadingMap] = useState<Record<string, boolean>>({});
-  const [exporting, setExporting] = useState<"csv" | "json" | null>(null);
+  const [exporting, setExporting] = useState<"csv" | "json" | "xlsx" | "pdf" | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -184,7 +184,7 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
     }
   };
 
-  const handleExport = async (fmt: "csv" | "json") => {
+  const handleExport = async (fmt: "csv" | "json" | "xlsx" | "pdf") => {
     if (!details?.entity) return;
     setExporting(fmt);
     setErrorMsg(null);
@@ -362,6 +362,22 @@ export const EntityExplorerModal: React.FC<EntityExplorerModalProps> = ({
                       disabled={exporting !== null}
                     >
                       {exporting === "json" ? "Exporting..." : "Export JSON"}
+                    </button>
+                    <button
+                      type="button"
+                      className="fkh-entity-secondary-btn"
+                      onClick={() => void handleExport("xlsx")}
+                      disabled={exporting !== null}
+                    >
+                      {exporting === "xlsx" ? "Exporting..." : "Export XLSX"}
+                    </button>
+                    <button
+                      type="button"
+                      className="fkh-entity-secondary-btn"
+                      onClick={() => void handleExport("pdf")}
+                      disabled={exporting !== null}
+                    >
+                      {exporting === "pdf" ? "Exporting..." : "Export PDF"}
                     </button>
                     <button
                       type="button"

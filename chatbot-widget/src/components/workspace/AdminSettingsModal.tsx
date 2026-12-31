@@ -25,10 +25,12 @@ export interface AdminSettingsModalProps {
   setPastedInput: (val: string) => void;
   onAssignRole: (role: RoleType) => void;
   onAutoAssign: () => void;
+  detectedBundle?: Partial<Record<RoleType, string>> | null;
+  onAssignBundle?: () => void;
   onSelectRole: (role: RoleType) => void;
-  detectedRole: { role?: string; sub?: string; exp?: number } | null;
-  activeTokenClaims?: { role?: string; sub?: string; exp?: number } | null;
-  healthInfo?: HealthTelemetry;
+  detectedRole: { role?: string; sub?: string; exp?: number; company_id?: string | null } | null;
+  activeTokenClaims?: { role?: string; sub?: string; exp?: number; company_id?: string | null } | null;
+  healthInfo?: HealthTelemetry & { require_tenant_isolation?: boolean };
   isSyncing: boolean;
   syncStatus: string | null;
   lastSyncTime: string | null;
@@ -47,6 +49,8 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
   setPastedInput,
   onAssignRole,
   onAutoAssign,
+  detectedBundle,
+  onAssignBundle,
   onSelectRole,
   detectedRole,
   activeTokenClaims,
@@ -246,7 +250,20 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                 onChange={(e) => setPastedInput(e.target.value)}
               />
 
-              {detectedRole ? (
+              {detectedBundle ? (
+                <div className="fkh-detected-callout">
+                  <div className="fkh-detected-meta">
+                    <span className="fkh-callout-text">
+                      Detected Multi-Role Bundle:{" "}
+                      <strong>{Object.keys(detectedBundle).length} role tokens</strong> (
+                      {Object.keys(detectedBundle).join(", ")})
+                    </span>
+                  </div>
+                  <Button variant="primary" size="sm" onClick={onAssignBundle}>
+                    Load All Roles
+                  </Button>
+                </div>
+              ) : detectedRole ? (
                 <div
                   className={`fkh-detected-callout ${
                     typeof detectedRole.exp === "number" && detectedRole.exp * 1000 < Date.now()
@@ -258,10 +275,23 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
                     <span className="fkh-callout-text">
                       Detected Payload: <strong>{detectedRole.role}</strong> ({detectedRole.sub})
                     </span>
+                    <span className="fkh-exp-text">
+                      Company Scope: {detectedRole.company_id ? detectedRole.company_id : "None (single-workspace / un-scoped)"}
+                    </span>
                     {detectedRole.exp && (
                       <span className="fkh-exp-text">
                         {detectedRole.exp * 1000 < Date.now() ? "EXPIRED: " : "Expires: "}
                         {new Date(detectedRole.exp * 1000).toLocaleString()}
+                      </span>
+                    )}
+                    {healthInfo?.require_tenant_isolation === false && detectedRole.company_id && (
+                      <span className="fkh-exp-text" style={{ color: "var(--fkh-danger)" }}>
+                        Notice: Backend has REQUIRE_TENANT_ISOLATION=False (un-migrated dev data). A token with company_id may return 0 documents.
+                      </span>
+                    )}
+                    {healthInfo?.require_tenant_isolation === true && !detectedRole.company_id && (
+                      <span className="fkh-exp-text" style={{ color: "var(--fkh-danger)" }}>
+                        Warning: Backend enforces strict tenant isolation; tokens without company_id will return HTTP 403.
                       </span>
                     )}
                   </div>
@@ -272,7 +302,7 @@ export const AdminSettingsModal: React.FC<AdminSettingsModalProps> = ({
               ) : (
                 pastedInput.trim() && (
                   <div className="fkh-detected-callout fkh-callout-warn">
-                    <span>Invalid JWT structure. Please paste a valid token with header, payload, and signature.</span>
+                    <span>Invalid JWT structure. Please paste a valid token or JSON role bundle.</span>
                   </div>
                 )
               )}

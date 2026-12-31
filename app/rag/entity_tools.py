@@ -285,7 +285,9 @@ def _resolve_parent_docs_for_edge(
         if acc and h1_recs:
             from app.rag.relationship_engine import _reconstruct_raw_ids  # noqa: PLC0415
 
-            collected.extend(_reconstruct_raw_ids(h1_recs, db, h1.target))
+            collected.extend(
+                _reconstruct_raw_ids(h1_recs, db, h1.target, role=role, client_id=client_id, company_id=company_id)
+            )
     return collected
 
 
@@ -407,6 +409,23 @@ def export_entity_data(
     )
     export_complete = (not truncated) and (len(records) >= expected_total) and (len(details.inaccessible_relationships) == 0 or relation_name is not None)
     fmt_norm = fmt.strip().lower()
+    if fmt_norm in ("xlsx", "pdf"):
+        from app.rag.reporting import render_payload  # noqa: PLC0415
+
+        meta = {
+            "entity": details.entity.name,
+            "type": details.entity.type,
+            "complete": export_complete,
+            "exported_records": len(records),
+            "total_accessible_records": expected_total,
+        }
+        return render_payload(
+            f"Entity Export: {details.entity.name} ({details.entity.type})",
+            fmt_norm,
+            records,
+            meta=meta,
+            filename_stem=f"{re.sub(r'[^A-Za-z0-9_.-]+', '_', details.entity.name).strip('_') or 'entity'}_export",
+        )
     if fmt_norm == "csv":
         buf = io.StringIO()
         base_cols = ["relation", "collection", "hop", "path", "_id", "name", "title", "taskId", "invoiceNumber", "leadCode", "ticketCode", "email", "marketplace", "plan", "stage", "status", "amount", "manager", "createdAt", "details_json"]

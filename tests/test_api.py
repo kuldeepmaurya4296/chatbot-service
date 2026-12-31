@@ -53,6 +53,7 @@ def test_health_endpoint(orchestrator_mode: str) -> None:
     assert data["version"] == "1.0.0"
     assert data["orchestrator"] == orchestrator_mode
     assert data["llm_provider"] in ("mock", "groq", "openai", "gemini")
+    assert isinstance(data["require_tenant_isolation"], bool)
 
 
 def test_health_llm_provider_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -221,4 +222,107 @@ def test_chat_temporary_mode_does_not_persist_session(
     assert hr_resp.status_code == 200
     _, hr_sources = _parse_sse(hr_resp.text)
     assert "hr_benefits.md" not in hr_sources
+
+
+def test_chat_cross_company_session_rejected_and_token_generator_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verifies token generator company defaults and strict 403 contract when session company_id changes."""
+    from app.auth.jwt import decode_jwt_token  # noqa: PLC0415
+    from app.rag.session_manager import _MEMORY_SESSIONS, session_manager  # noqa: PLC0415
+    from scripts.generate_tokens import generate_dev_tokens  # noqa: PLC0415
+
+    monkeypatch.setattr(session_manager, "_col_or_fallback", lambda: None)
+    _MEMORY_SESSIONS.clear()
+    default_tokens = generate_dev_tokens()
+    scoped_tokens = generate_dev_tokens(company_id="comp-A")
+
+    assert decode_jwt_token(default_tokens["super_admin"]).company_id is None
+    assert decode_jwt_token(scoped_tokens["super_admin"]).company_id == "comp-A"
+
+    legacy_sess = session_manager.create_session(None, "atul_bangre", "super-admin", company_id=None)
+    legacy_sid = str(legacy_sess["session_id"])
+
+    # Sending legacy company_id=None session under comp-A JWT must fail closed with clear 403 mismatch detail
+    resp_403 = client.post(
+        "/chat",
+        json={"message": "hi", "session_id": legacy_sid},
+        headers={"Authorization": f"Bearer {scoped_tokens['super_admin']}"},
+    )
+    assert resp_403.status_code == 403
+    assert "session belongs to another" in resp_403.json()["detail"].lower()
+
+    # Retrying cleanly without stale session_id issues a new comp-A-bound session
+    resp_ok = client.post(
+        "/chat",
+        json={"message": "What are the leave policies?", "history": [{"role": "user", "content": "hi"}]},
+        headers={"Authorization": f"Bearer {scoped_tokens['super_admin']}"},
+    )
+    assert resp_ok.status_code == 200
+    assert resp_ok.headers.get("x-session-id")
+    assert resp_ok.headers.get("x-session-id") != legacy_sid
+
+
+def test_bson_out_of_range_datetime_serialization_and_csv_export_preflight() -> None:
+    """Verifies out-of-range BSON DatetimeMS values normalize cleanly and denied CSV exports fail pre-stream."""
+    from bson.datetime_ms import DatetimeMS  # noqa: PLC0415
+    from app.rag.mongo_serializer import normalize_bson_value  # noqa: PLC0415
+
+    # Year 37559 raises InvalidBSON if .as_datetime() is called directly
+    out_of_range = DatetimeMS(1125899906842624)
+    normalized = normalize_bson_value(out_of_range)
+    assert isinstance(normalized, str)
+    assert "DatetimeMS" in normalized
+
+    # Denied role on streaming CSV export returns HTTP 403 cleanly instead of an empty 200 stream
+    emp_tok = create_access_token(user_id="emp_1", role="employee")
+    resp = client.get(
+        "/entities/reports/export?report_type=pending_invoices&fmt=csv",
+        headers={"Authorization": f"Bearer {emp_tok}"},
+    )
+    assert resp.status_code == 403
+
+
+def test_gemini_dev_resilience_timeout_and_prod_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verifies Gemini bounded timeout option, dev fallback when rate-limited, and fail-closed prod errors."""
+    import sys
+    import types
+    from app.rag import llm  # noqa: PLC0415
+
+    captured_opts: list[object] = []
+
+    class _RateLimitedChat:
+        def send_message(self, prompt: str, stream: bool = True, **kwargs: object) -> object:
+            del prompt, stream
+            captured_opts.append(kwargs.get("request_options"))
+            raise RuntimeError("429 TooManyRequests")
+
+    class _RateLimitedModel:
+        def __init__(self, **_k: object) -> None:
+            pass
+
+        def start_chat(self, **_k: object) -> _RateLimitedChat:
+            return _RateLimitedChat()
+
+    fake_genai = types.SimpleNamespace(configure=lambda **_k: None, GenerativeModel=_RateLimitedModel)
+    fake_google = types.ModuleType("google")
+    fake_google.generativeai = fake_genai  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.generativeai", fake_genai)
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setattr(settings, "gemini_api_key", "AIza-fake-test")
+    monkeypatch.setattr(settings, "groq_api_key", "")
+
+    # Development falls back gracefully without hanging; timeout/retry kwargs passed cleanly
+    monkeypatch.setattr(settings, "app_env", "development")
+    llm.reset_stream_meta()
+    dev_out = "".join(llm.stream_llm([{"role": "user", "content": '<question>Leave policy</question>\n<context><document source="md:policy">39 leaves</document></context>'}]))
+    assert "39 leaves" in dev_out or "company documentation" in dev_out
+    assert all(isinstance(opt, dict) and opt.get("timeout") == 8.0 and opt.get("retry") is None for opt in captured_opts)
+
+    # Production still fails closed with LLMProviderError
+    llm.reset_stream_meta()
+    monkeypatch.setattr(settings, "app_env", "production")
+    with pytest.raises(llm.LLMProviderError):
+        list(llm.stream_llm([{"role": "user", "content": "hi"}]))
 

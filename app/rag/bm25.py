@@ -78,7 +78,7 @@ class BM25Index:
         return [self.corpus[idx] for idx, _ in scored[:top_n]]
 
 
-_BM25_CACHE: dict[tuple[str, str, str, str], BM25Index] = {}
+_BM25_CACHE: dict[tuple[str, str, str, str, str], BM25Index] = {}
 
 
 def _fetch_role_chunks(
@@ -130,10 +130,12 @@ def get_bm25_index(
     company_id: str | None = None,
 ) -> BM25Index:
     """Retrieves or constructs the role- and tenant-isolated BM25 index from ChromaDB."""
+    from app.config import settings  # noqa: PLC0415
+
     if role not in ROLE_ACCESS:
         raise PermissionError(f"Access denied: role {role!r} is not recognized")
 
-    key = (collection_name, role, client_id or "", company_id or "")
+    key = (settings.chroma_persist_dir, collection_name, role, client_id or "", company_id or "")
     if key in _BM25_CACHE:
         return _BM25_CACHE[key]
 
